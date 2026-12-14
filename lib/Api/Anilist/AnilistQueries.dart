@@ -82,7 +82,8 @@ class AnilistQueries extends Queries {
   Future<bool> getUserData({bool force = false}) => _getUserData(force: force);
 
   @override
-  Future<Media?> getMedia(int id, {bool mal = false}) => _getMedia(id, mal: mal);
+  Future<Media?> getMedia(int id, {bool mal = false, bool? isAnime}) =>
+      _getMedia(id, mal: mal, isAnime: isAnime);
 
   @override
   Future<Media?> mediaDetails(Media media, {bool force = false}) =>

@@ -152,8 +152,9 @@ extension on MalQueries {
         for (var media in list) {
           media.cameFromHome = true;
           if (!force) {
-            final recent = TrackSyncManager.instance.getRecentProgress(media.id) ??
-                (media.idMAL != null ? TrackSyncManager.instance.getRecentProgress(media.idMAL!) : null);
+            final isAnime = media.anime != null;
+            final recent = TrackSyncManager.instance.getRecentProgress(media.id, isAnime: isAnime) ??
+                (media.idMAL != null ? TrackSyncManager.instance.getRecentProgress(media.idMAL!, isAnime: isAnime) : null);
             if (recent != null && (media.userProgress == null || recent > media.userProgress!)) {
               media.userProgress = recent;
             }

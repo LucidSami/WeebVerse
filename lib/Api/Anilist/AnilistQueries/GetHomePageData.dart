@@ -124,7 +124,10 @@ extension on AnilistQueries {
               TrackSyncManager.instance.recordUserMedia(m);
               continue;
             }
-            final cached = TrackSyncManager.instance.getUserMedia(m.id);
+            final cached = TrackSyncManager.instance.getUserMedia(
+              m.id,
+              isAnime: m.anime != null,
+            );
             if (cached != null && cached.userStatus != null) {
               m.userStatus = cached.userStatus;
               m.userProgress = cached.userProgress;
@@ -255,8 +258,9 @@ extension on AnilistQueries {
         for (var media in list) {
           media.cameFromHome = true;
           if (!force) {
-            final recent = TrackSyncManager.instance.getRecentProgress(media.id) ??
-                (media.idMAL != null ? TrackSyncManager.instance.getRecentProgress(media.idMAL!) : null);
+            final isAnime = media.anime != null;
+            final recent = TrackSyncManager.instance.getRecentProgress(media.id, isAnime: isAnime) ??
+                (media.idMAL != null ? TrackSyncManager.instance.getRecentProgress(media.idMAL!, isAnime: isAnime) : null);
             if (recent != null && (media.userProgress == null || recent > media.userProgress!)) {
               media.userProgress = recent;
             }

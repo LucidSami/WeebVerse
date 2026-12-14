@@ -79,7 +79,7 @@ class MalQueries extends Queries {
       _loadRankingPage(type, rankingType, page, limit: limit);
 
   @override
-  Future<Media?>? getMedia(int id, {bool mal = false}) {
+  Future<Media?>? getMedia(int id, {bool mal = false, bool? isAnime}) {
     // TODO: implement getMedia
     throw UnimplementedError();
   }

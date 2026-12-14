@@ -1,14 +1,49 @@
 part of '../AnilistMutations.dart';
 
+Map<String, dynamic>? _fuzzyDateToMap(FuzzyDate? date) {
+  if (date == null || date.year == null) return null;
+  return {
+    'year': date.year,
+    if (date.month != null) 'month': date.month,
+    if (date.day != null) 'day': date.day,
+  };
+}
+
+@visibleForTesting
+Map<String, dynamic> buildEditListVariables(
+  Media media, {
+  List<String>? customList,
+  bool includePrivate = true,
+}) {
+  final startMap = _fuzzyDateToMap(media.userStartedAt);
+  final completedMap = _fuzzyDateToMap(media.userCompletedAt);
+  return <String, dynamic>{
+    'mediaID': media.id,
+    if (includePrivate) 'private': media.isListPrivate,
+    if (media.userProgress != null) 'progress': media.userProgress,
+    if (media.userScore != null) 'scoreRaw': media.userScore,
+    if (media.userRepeat > 0) 'repeat': media.userRepeat,
+    if (media.notes != null) 'notes': media.notes,
+    if (media.userStatus != null && media.userStatus!.isNotEmpty)
+      'status': media.userStatus,
+    'start': ?startMap,
+    'completed': ?completedMap,
+    'customLists': ?customList,
+  };
+}
+
 extension on AnilistMutations {
-  Future<void> _editList(
+  Future<bool> _editList(
     Media media, {
     List<String>? customList,
+    bool includePrivate = true,
+    bool showError = true,
   }) async {
-    final start = media.userStartedAt;
-    final completed = media.userCompletedAt;
+    if (Anilist.token.value.isEmpty || Anilist.userid == null) {
+      return false;
+    }
 
-    var query = '''
+    const query = '''
       mutation (
         \$mediaID: Int,
         \$progress: Int,
@@ -18,8 +53,8 @@ extension on AnilistMutations {
         \$customLists: [String],
         \$scoreRaw: Int,
         \$status: MediaListStatus,
-        \$start: FuzzyDateInput${start != null && start.year != null ? "= ${start.toVariableString()}" : ""},
-        \$completed: FuzzyDateInput${completed != null && completed.year != null ? "= ${completed.toVariableString()}" : ""}
+        \$start: FuzzyDateInput,
+        \$completed: FuzzyDateInput
       ) {
         SaveMediaListEntry(
           mediaId: \$mediaID,
@@ -33,6 +68,7 @@ extension on AnilistMutations {
           completedAt: \$completed,
           customLists: \$customLists
         ) {
+          id
           score(format: POINT_10_DECIMAL)
           startedAt {
             year
@@ -46,21 +82,28 @@ extension on AnilistMutations {
           }
         }
       }
-    '''
-        .trim();
+    ''';
 
-    String variables = '{'
-        '"mediaID": ${media.id}'
-        '${',"private": ${media.isListPrivate}'}'
-        '${media.userProgress != null ? ',"progress": ${media.userProgress}' : ''}'
-        '${media.userScore != null ? ',"scoreRaw": ${media.userScore}' : ''}'
-        '${media.userRepeat != 0 ? ',"repeat": ${media.userRepeat}' : ''}'
-        '${media.notes != null ? ',"notes": "${media.notes!.replaceAll('\n', r'\n')}"' : ''}'
-        '${media.userStatus != null ? ',"status": "${media.userStatus}"' : ''}'
-        '${customList != null ? ',"customLists": [${customList.map((e) => '"$e"').join(', ')}]' : ''}'
-        '}';
-    debugPrint(variables);
-    await executeQuery<Map<String, dynamic>>(query,
-        variables: variables, show: true);
+    final variables = jsonEncode(
+      buildEditListVariables(
+        media,
+        customList: customList,
+        includePrivate: includePrivate,
+      ),
+    );
+    final res = await executeQuery<Map<String, dynamic>>(
+      query.trim(),
+      variables: variables,
+      show: showError,
+    );
+    final entry = res?['data']?['SaveMediaListEntry'];
+    if (entry is Map) {
+      media.userListId = (entry['id'] as int?) ?? media.userListId;
+      return true;
+    }
+    if (showError) {
+      snackString('Failed to save to AniList');
+    }
+    return false;
   }
 }

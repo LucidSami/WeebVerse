@@ -75,7 +75,7 @@ extension on AnilistQueries {
 
     sorted['Favourites']?.forEach((fav) {
       final matchingMedia = all.firstWhereOrNull((m) => m.id == fav.id) ??
-          TrackSyncManager.instance.getUserMedia(fav.id);
+          TrackSyncManager.instance.getUserMedia(fav.id, isAnime: fav.anime != null);
       if (matchingMedia != null) {
         fav.userStatus = matchingMedia.userStatus;
         fav.userProgress = matchingMedia.userProgress;
@@ -286,7 +286,10 @@ extension on AnilistQueries {
       if (list.isNotEmpty) {
         final missingIds = <int>[];
         for (final m in list) {
-          final cached = TrackSyncManager.instance.getUserMedia(m.id);
+          final cached = TrackSyncManager.instance.getUserMedia(
+            m.id,
+            isAnime: m.anime != null,
+          );
           if (cached != null && cached.userStatus != null) {
             m.userStatus = cached.userStatus;
             m.userProgress = cached.userProgress;

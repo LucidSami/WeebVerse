@@ -1,17 +1,21 @@
 part of '../AnilistQueries.dart';
 
 extension on AnilistQueries {
-  Future<Media?> _getMedia(int id, {bool mal = false}) async {
-    final res = await executeQuery<MediaResponse>(_queryMediaData(id, mal: mal),
-        force: true);
+  Future<Media?> _getMedia(int id, {bool mal = false, bool? isAnime}) async {
+    final res = await executeQuery<MediaResponse>(
+      _queryMediaData(id, mal: mal, isAnime: isAnime),
+      force: false,
+    );
     final media = res?.data?.media;
     if (media == null) return null;
     return Media.mediaData(media);
   }
 }
 
-String _queryMediaData(int id, {bool mal = false}) => '''{
-  Media(${mal ? 'idMal' : 'id'}: $id) {
+String _queryMediaData(int id, {bool mal = false, bool? isAnime}) {
+  final typeFilter = isAnime != null ? ', type: ${isAnime ? 'ANIME' : 'MANGA'}' : '';
+  return '''{
+  Media(${mal ? 'idMal' : 'id'}: $id$typeFilter) {
     id 
     idMal 
     status 
@@ -55,3 +59,4 @@ String _queryMediaData(int id, {bool mal = false}) => '''{
     }
   }
 }''';
+}

@@ -1,26 +1,40 @@
 part of '../AnilistMutations.dart';
 
 extension on AnilistMutations {
-  Future<void> _deleteFromList(Media media) async {
+  Future<bool> _deleteFromList(Media media) async {
+    if (Anilist.token.value.isEmpty || Anilist.userid == null) {
+      return false;
+    }
+
     if (media.userListId == null) {
       var id = await getMediaListId(media);
       if (id == null) {
         debugPrint('MediaListId not found for media: ${media.name}');
-        return;
+        return true;
       }
       media.userListId = id;
     }
-    var query = '''
+
+    const query = '''
         mutation(\$id: Int) {
             DeleteMediaListEntry(id: \$id) {
                 deleted
             }
         }
-    '''
-        .trim();
-    var variables = '{' '"id": ${media.userListId}' '}';
-    await executeQuery<Map<String, dynamic>>(query, variables: variables);
-    snackString('Removed ${media.mainName()} from your list');
+    ''';
+    final variables = jsonEncode({'id': media.userListId});
+    final res = await executeQuery<Map<String, dynamic>>(
+      query.trim(),
+      variables: variables,
+    );
+    final deleted = res?['data']?['DeleteMediaListEntry']?['deleted'] == true;
+    if (deleted) {
+      media.userListId = null;
+      snackString('Removed ${media.mainName()} from your list');
+      return true;
+    }
+    snackString('Failed to remove from AniList');
+    return false;
   }
 
   Future<int?> getMediaListId(Media media) async {

@@ -257,11 +257,23 @@ class AnilistController extends BaseServiceData {
             'Authorization': 'Bearer ${token.value}',
         };
 
-        final response = await Get.find<NetworkManager>().compatibleClient.post(
-          Uri.parse("https://graphql.anilist.co/"),
-          headers: headers,
-          body: jsonEncode({"query": query, "variables": variables}),
-        );
+        final payload = <String, dynamic>{'query': query};
+        if (variables.trim().isNotEmpty) {
+          try {
+            payload['variables'] = jsonDecode(variables);
+          } catch (_) {
+            payload['variables'] = variables;
+          }
+        }
+
+        final response = await Get.find<NetworkManager>()
+            .compatibleClient
+            .post(
+              Uri.parse("https://graphql.anilist.co/"),
+              headers: headers,
+              body: jsonEncode(payload),
+            )
+            .timeout(const Duration(seconds: 20));
 
         // Update dynamic rate limit spacing based on response headers
         final remainingHeader = response.headers['x-ratelimit-remaining'] ?? response.headers['X-RateLimit-Remaining'];
@@ -305,15 +317,47 @@ class AnilistController extends BaseServiceData {
           }
         }
 
-        if (!response.body.startsWith("{")) {
-          if (show) snackString("Anilist seems down, maybe use a VPN or wait.");
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          debugPrint("AniList returned ${response.statusCode}: unauthorized/forbidden.");
+          if (show && useToken && token.isNotEmpty) {
+            _showThrottledToast("AniList session expired or unauthorized. Please re-login.");
+          }
+          return null;
+        }
+
+        if (response.statusCode >= 500 || !response.body.startsWith("{")) {
+          debugPrint("AniList returned ${response.statusCode} (attempt $attempt/3)");
+          if (attempt < 3) {
+            await Future.delayed(Duration(milliseconds: 500 * attempt));
+            continue;
+          }
+          if (show) {
+            _showThrottledToast("AniList seems temporarily unavailable. Please try again.");
+          }
           return null;
         }
 
         final jsonResponse = json.decode(response.body);
-        if (jsonResponse == null || jsonResponse.containsKey('errors')) {
-          if (jsonResponse != null && jsonResponse.containsKey('errors')) {
-            debugPrint("AniList GraphQL Error: ${jsonResponse['errors']}");
+        if (jsonResponse == null) return null;
+
+        if (jsonResponse is Map<String, dynamic> && jsonResponse.containsKey('errors')) {
+          final errors = jsonResponse['errors'];
+          debugPrint("AniList GraphQL Error: $errors");
+          final isGraphqlRateLimited = errors is List &&
+              errors.any((e) =>
+                  e is Map &&
+                  (e['status'] == 429 ||
+                      e['message']?.toString().contains('Too Many Requests') == true));
+          if (isGraphqlRateLimited) {
+            final retryHeader = response.headers['retry-after'] ?? response.headers['Retry-After'];
+            final resetHeader = response.headers['x-ratelimit-reset'] ?? response.headers['X-RateLimit-Reset'];
+            final currentEpochSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+            final resetTimestamp = int.tryParse(resetHeader ?? '');
+            final waitSec = (resetTimestamp != null && resetTimestamp > currentEpochSec)
+                ? (resetTimestamp - currentEpochSec).clamp(1, 65)
+                : (int.tryParse(retryHeader ?? '') ?? (attempt * 10)).clamp(1, 65);
+            rateLimiter.setCooldown(DateTime.now().add(Duration(seconds: waitSec)));
+            if (attempt < 3) continue;
           }
           return null;
         }
@@ -347,6 +391,9 @@ class AnilistRateLimiter {
   DateTime? _cooldownUntil;
 
   int get effectiveMaxPerMinute => _effectiveMaxPerMinute;
+
+  bool get isInCooldown =>
+      _cooldownUntil != null && _cooldownUntil!.isAfter(DateTime.now());
 
   Future<void> waitForSlot({
     AnilistPriority priority = AnilistPriority.normal,

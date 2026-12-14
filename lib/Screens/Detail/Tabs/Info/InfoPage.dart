@@ -1109,8 +1109,8 @@ class InfoPageState extends State<InfoPage> {
             mediaData.format?.toLowerCase() != 'novel' &&
             mediaData.format?.toLowerCase() != 'one_shot');
 
-    // Trigger batch fetch if not cached
-    MalScoreService().fetchAnilistScore(malId, isAnime: isAnime);
+    // Trigger batch fetch if not cached (promoted priority for primary media)
+    MalScoreService().fetchAnilistScore(malId, isAnime: isAnime, isPrimary: true);
 
     final theme = Theme.of(context).colorScheme;
 

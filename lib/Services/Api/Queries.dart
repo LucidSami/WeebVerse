@@ -8,8 +8,9 @@ abstract class Queries {
   /// Retrieves media details for the given [id].
   ///
   /// If [mal] is true, it will use MyAnimeList's mapping for the ID.
+  /// When [isAnime] is provided, narrows lookups (such as AniList `idMal`) to ANIME or MANGA.
   /// Returns a [Media] object if found.
-  Future<Media?>? getMedia(int id, {bool mal = false});
+  Future<Media?>? getMedia(int id, {bool mal = false, bool? isAnime});
 
   /// Fetches additional media details for the provided [media] object.
   /// Returns an updated [media] object.

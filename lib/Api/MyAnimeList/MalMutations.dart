@@ -19,20 +19,30 @@ class MalMutations extends Mutations {
   MalMutations(this.executeMutation);
 
   @override
-  Future<void> setProgress(Media media, String episodeNumber) async {
+  Future<bool> setProgress(
+    Media media,
+    String episodeNumber, {
+    bool triggerRefresh = true,
+  }) async {
     if (Mal.token.value.isEmpty) {
       debugPrint("MAL setProgress skipped: User is not logged into MAL");
-      return;
+      return false;
     }
 
     final malId = media.idMAL ?? (media.mal ? media.id : null);
     if (malId == null || malId <= 0) {
       debugPrint("MAL setProgress error: Invalid MAL ID for media ${media.name}");
-      return;
+      return false;
     }
 
     final progress = episodeNumber.toDouble().toInt();
     final isAnime = _isMediaAnime(media);
+    final oldProgress = media.userProgress ?? 0;
+    final upperStatus = media.userStatus?.toUpperCase();
+    final isRewatch = upperStatus == 'REPEATING' ||
+        upperStatus == 'REWATCHING' ||
+        upperStatus == 'REREADING' ||
+        (upperStatus == 'COMPLETED' && progress < oldProgress);
 
     final bool isCompleted;
     final String status;
@@ -48,6 +58,11 @@ class MalMutations extends Mutations {
       body = {
         "status": status,
         "num_watched_episodes": progress.toString(),
+        if (isRewatch && !isCompleted) "is_rewatching": "true",
+        if (isRewatch && isCompleted) ...{
+          "is_rewatching": "false",
+          "num_times_rewatched": (media.userRepeat + 1).toString(),
+        },
       };
     } else {
       isCompleted = media.manga?.totalChapters != null &&
@@ -58,6 +73,11 @@ class MalMutations extends Mutations {
       body = {
         "status": status,
         "num_chapters_read": progress.toString(),
+        if (isRewatch && !isCompleted) "is_rereading": "true",
+        if (isRewatch && isCompleted) ...{
+          "is_rereading": "false",
+          "num_times_reread": (media.userRepeat + 1).toString(),
+        },
       };
     }
 
@@ -66,16 +86,22 @@ class MalMutations extends Mutations {
       if (response != null && response.statusCode >= 200 && response.statusCode < 300) {
         media.userProgress = progress;
         media.userStatus = status;
+        if (isRewatch && isCompleted) {
+          media.userRepeat += 1;
+        }
 
-        if (isAnime) {
-          if (Mal.episodesWatched != null) {
-            Mal.episodesWatched = Mal.episodesWatched! + 1;
-            saveData(PrefName.malEpisodesWatched, Mal.episodesWatched!);
-          }
-        } else {
-          if (Mal.chapterRead != null) {
-            Mal.chapterRead = Mal.chapterRead! + 1;
-            saveData(PrefName.malChaptersRead, Mal.chapterRead!);
+        if (progress > oldProgress) {
+          final delta = progress - oldProgress;
+          if (isAnime) {
+            if (Mal.episodesWatched != null) {
+              Mal.episodesWatched = Mal.episodesWatched! + delta;
+              saveData(PrefName.malEpisodesWatched, Mal.episodesWatched!);
+            }
+          } else {
+            if (Mal.chapterRead != null) {
+              Mal.chapterRead = Mal.chapterRead! + delta;
+              saveData(PrefName.malChaptersRead, Mal.chapterRead!);
+            }
           }
         }
 
@@ -84,26 +110,35 @@ class MalMutations extends Mutations {
           isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
         );
 
-        Refresh.trigger(media.id);
+        if (triggerRefresh) {
+          Refresh.trigger(media.id);
+        }
         snackString("Setting progress to $progress");
+        return true;
       } else {
         debugPrint("MAL setProgress failed with status ${response?.statusCode}: ${response?.body}");
+        return false;
       }
     } catch (e) {
       debugPrint("MAL setProgress exception: $e");
+      return false;
     }
   }
 
   @override
-  Future<void> editList(Media media, {List<String>? customList}) async {
+  Future<bool> editList(
+    Media media, {
+    List<String>? customList,
+    bool triggerRefresh = true,
+  }) async {
     if (Mal.token.value.isEmpty) {
       debugPrint("MAL editList skipped: User is not logged into MAL");
       snackString("Please login to MyAnimeList first");
-      return;
+      return false;
     }
 
     final malId = media.idMAL ?? (media.mal ? media.id : null);
-    if (malId == null || malId <= 0) return;
+    if (malId == null || malId <= 0) return false;
 
     final isAnime = _isMediaAnime(media);
     final url = isAnime
@@ -166,39 +201,47 @@ class MalMutations extends Mutations {
         ApiCacheManager.instance.invalidate(
           isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
         );
-        Refresh.trigger(RefreshId.Mal.homePage);
-        Refresh.trigger(media.id);
-        if (media.idMAL != null) {
-          Refresh.trigger(media.idMAL!);
+        if (triggerRefresh) {
+          Refresh.trigger(RefreshId.Mal.homePage);
+          Refresh.trigger(media.id);
+          if (media.idMAL != null) {
+            Refresh.trigger(media.idMAL!);
+          }
         }
         snackString("Saved to your list");
+        return true;
       } else {
         snackString("Failed to save to MAL: ${response?.statusCode ?? 'network error'}");
+        return false;
       }
     } catch (e) {
       debugPrint("MAL editList exception: $e");
       snackString("Failed to save to MAL: $e");
+      return false;
     }
   }
 
   @override
-  Future<void> deleteFromList(Media media) async {
+  Future<bool> deleteFromList(
+    Media media, {
+    bool triggerRefresh = true,
+  }) async {
     if (Mal.token.value.isEmpty) {
       snackString("Please login to MyAnimeList first");
-      return;
+      return false;
     }
 
     final malId = media.idMAL ?? (media.mal ? media.id : null);
-    if (malId == null || malId <= 0) return;
+    if (malId == null || malId <= 0) return false;
 
-    final isAnime = media.anime != null || (media.format != 'manga' && media.format != 'novel');
+    final isAnime = _isMediaAnime(media);
     final url = isAnime
         ? "https://api.myanimelist.net/v2/anime/$malId/my_list_status"
         : "https://api.myanimelist.net/v2/manga/$malId/my_list_status";
 
     try {
       final response = await executeMutation(url, method: 'DELETE');
-      if (response != null && (response.statusCode >= 200 && response.statusCode < 300 || response.statusCode == 404)) {
+      if (response != null && ((response.statusCode >= 200 && response.statusCode < 300) || response.statusCode == 404)) {
         media.userStatus = null;
         media.userProgress = null;
         media.userScore = 0;
@@ -212,18 +255,23 @@ class MalMutations extends Mutations {
           isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
         );
 
-        Refresh.trigger(RefreshId.Mal.homePage);
-        Refresh.trigger(media.id);
-        if (media.idMAL != null) {
-          Refresh.trigger(media.idMAL!);
+        if (triggerRefresh) {
+          Refresh.trigger(RefreshId.Mal.homePage);
+          Refresh.trigger(media.id);
+          if (media.idMAL != null) {
+            Refresh.trigger(media.idMAL!);
+          }
         }
         snackString("Removed ${media.mainName()} from your list");
+        return true;
       } else {
         snackString("Failed to remove from MAL: ${response?.statusCode ?? 'network error'}");
+        return false;
       }
     } catch (e) {
       debugPrint("MAL deleteFromList exception: $e");
       snackString("Failed to remove from MAL: $e");
+      return false;
     }
   }
 

@@ -54,8 +54,18 @@ class _ListEditorDialogState extends State<ListEditorDialog> {
     var completedAtVal = media.userCompletedAt;
     var repeatVal = media.userRepeat;
 
-    final cached = TrackSyncManager.instance.getUserMedia(media.id) ??
-        (media.idMAL != null ? TrackSyncManager.instance.getUserMedia(media.idMAL!) : null);
+    final isAnime = media.anime != null ||
+        (media.manga == null &&
+            media.format?.toLowerCase() != 'manga' &&
+            media.format?.toLowerCase() != 'novel' &&
+            media.format?.toLowerCase() != 'one_shot' &&
+            media.typeMAL?.toLowerCase() != 'manga' &&
+            media.typeMAL?.toLowerCase() != 'novel' &&
+            media.typeMAL?.toLowerCase() != 'manhwa' &&
+            media.typeMAL?.toLowerCase() != 'manhua');
+
+    final cached = TrackSyncManager.instance.getUserMedia(media.id, isAnime: isAnime) ??
+        (media.idMAL != null ? TrackSyncManager.instance.getUserMedia(media.idMAL!, isAnime: isAnime) : null);
     if (userStatus == null && cached != null && cached.userStatus != null) {
       userStatus = cached.userStatus;
       userProgress = cached.userProgress ?? userProgress;
@@ -115,7 +125,21 @@ class _ListEditorDialogState extends State<ListEditorDialog> {
 
   Future<void> _fetchMissingUserStatus() async {
     try {
-      Media? fetched = await Anilist.query?.getMedia(widget.media.id, mal: widget.media.mal);
+      final m = widget.media;
+      final isAnime = m.anime != null ||
+          (m.manga == null &&
+              m.format?.toLowerCase() != 'manga' &&
+              m.format?.toLowerCase() != 'novel' &&
+              m.format?.toLowerCase() != 'one_shot' &&
+              m.typeMAL?.toLowerCase() != 'manga' &&
+              m.typeMAL?.toLowerCase() != 'novel' &&
+              m.typeMAL?.toLowerCase() != 'manhwa' &&
+              m.typeMAL?.toLowerCase() != 'manhua');
+      Media? fetched = await Anilist.query?.getMedia(
+        m.id,
+        mal: m.mal,
+        isAnime: isAnime,
+      );
 
       if (fetched == null &&
           Anilist.userid != null &&
@@ -568,7 +592,7 @@ class _ListEditorDialogState extends State<ListEditorDialog> {
         ..notes = noteController?.text
         ..userStartedAt = startedAt
         ..userCompletedAt = completedAt
-        ..userRepeat = int.tryParse(repeatController?.text ?? "1") ?? 1;
+        ..userRepeat = int.tryParse(repeatController?.text ?? "0") ?? 0;
       widget.media.inCustomListsOf = customListName;
       list = customListName?.entries
           .where((entry) => entry.value)

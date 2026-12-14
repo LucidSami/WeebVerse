@@ -32,26 +32,57 @@ class AnilistMutations extends Mutations {
   AnilistMutations(this.executeQuery);
 
   @override
-  Future<void> editList(Media media, {List<String>? customList}) async {
-    ApiCacheManager.instance.invalidate('anilist_home_page');
-    await _editList(media, customList: customList);
-    Refresh.trigger(RefreshId.Anilist.homePage);
-    Refresh.trigger(media.id);
+  Future<bool> editList(
+    Media media, {
+    List<String>? customList,
+    bool includePrivate = true,
+    bool triggerRefresh = true,
+  }) async {
+    final ok = await _editList(
+      media,
+      customList: customList,
+      includePrivate: includePrivate,
+    );
+    if (ok) {
+      ApiCacheManager.instance.invalidate('anilist_home_page');
+      if (triggerRefresh) {
+        Refresh.trigger(RefreshId.Anilist.homePage);
+        Refresh.trigger(media.id);
+      }
+    }
+    return ok;
   }
 
   @override
-  Future<void> deleteFromList(Media media) async {
-    ApiCacheManager.instance.invalidate('anilist_home_page');
-    await _deleteFromList(media);
-    Refresh.trigger(RefreshId.Anilist.homePage);
-    Refresh.trigger(media.id);
+  Future<bool> deleteFromList(
+    Media media, {
+    bool triggerRefresh = true,
+  }) async {
+    final ok = await _deleteFromList(media);
+    if (ok) {
+      ApiCacheManager.instance.invalidate('anilist_home_page');
+      if (triggerRefresh) {
+        Refresh.trigger(RefreshId.Anilist.homePage);
+        Refresh.trigger(media.id);
+      }
+    }
+    return ok;
   }
 
   @override
-  Future<void> setProgress(Media media, String episode) async {
-    ApiCacheManager.instance.invalidate('anilist_home_page');
-    await _setProgress(media, episode);
-    Refresh.trigger(media.id);
+  Future<bool> setProgress(
+    Media media,
+    String episode, {
+    bool triggerRefresh = true,
+  }) async {
+    final ok = await _setProgress(media, episode);
+    if (ok) {
+      ApiCacheManager.instance.invalidate('anilist_home_page');
+      if (triggerRefresh) {
+        Refresh.trigger(media.id);
+      }
+    }
+    return ok;
   }
 
   @override

@@ -106,11 +106,17 @@ Widget ScoreBadge(BuildContext context, Media mediaInfo) {
     final hasMal = malScoreVal != null && malScoreVal > 0;
     final malScoreFormatted = hasMal ? malScoreVal.toStringAsFixed(1) : null;
 
+    final fmt = mediaInfo.format?.toLowerCase();
+    final typeMal = mediaInfo.typeMAL?.toLowerCase();
     final isAnime = mediaInfo.anime != null ||
         (mediaInfo.manga == null &&
-            mediaInfo.format?.toLowerCase() != 'manga' &&
-            mediaInfo.format?.toLowerCase() != 'novel' &&
-            mediaInfo.format?.toLowerCase() != 'one_shot');
+            fmt != 'manga' &&
+            fmt != 'novel' &&
+            fmt != 'one_shot' &&
+            typeMal != 'manga' &&
+            typeMal != 'novel' &&
+            typeMal != 'manhwa' &&
+            typeMal != 'manhua');
 
     final malId = mediaInfo.idMAL ?? mediaInfo.id;
     if (malId > 0) {
@@ -166,11 +172,17 @@ Widget ScoreBadge(BuildContext context, Media mediaInfo) {
       ? (rawAnilistScore / 10.0).toStringAsFixed(1)
       : null;
 
+  final fmt = mediaInfo.format?.toLowerCase();
+  final typeMal = mediaInfo.typeMAL?.toLowerCase();
   final isAnime = mediaInfo.anime != null ||
       (mediaInfo.manga == null &&
-          mediaInfo.format?.toLowerCase() != 'manga' &&
-          mediaInfo.format?.toLowerCase() != 'novel' &&
-          mediaInfo.format?.toLowerCase() != 'one_shot');
+          fmt != 'manga' &&
+          fmt != 'novel' &&
+          fmt != 'one_shot' &&
+          typeMal != 'manga' &&
+          typeMal != 'novel' &&
+          typeMal != 'manhwa' &&
+          typeMal != 'manhua');
 
   final malId = mediaInfo.idMAL;
   if (malId != null && malId > 0) {

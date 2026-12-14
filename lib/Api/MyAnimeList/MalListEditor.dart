@@ -80,8 +80,17 @@ class _MalListEditorDialogState extends State<MalListEditorDialog> {
   void initState() {
     super.initState();
     final media = widget.media;
+    final fmt = media.format?.toLowerCase();
+    final typeMal = media.typeMAL?.toLowerCase();
     isAnime = media.anime != null ||
-        (media.format != 'manga' && media.format != 'novel');
+        (media.manga == null &&
+            fmt != 'manga' &&
+            fmt != 'novel' &&
+            fmt != 'one_shot' &&
+            typeMal != 'manga' &&
+            typeMal != 'novel' &&
+            typeMal != 'manhwa' &&
+            typeMal != 'manhua');
 
     var userStatus = media.userStatus;
     var userProgress = media.userProgress;
@@ -93,8 +102,8 @@ class _MalListEditorDialogState extends State<MalListEditorDialog> {
 
     final malId = media.idMAL ?? (media.mal ? media.id : null);
     final cached = malId != null
-        ? TrackSyncManager.instance.getUserMedia(malId)
-        : TrackSyncManager.instance.getUserMedia(media.id);
+        ? TrackSyncManager.instance.getUserMedia(malId, isAnime: isAnime)
+        : TrackSyncManager.instance.getUserMedia(media.id, isAnime: isAnime);
     if (userStatus == null && cached != null && cached.userStatus != null) {
       userStatus = cached.userStatus;
       userProgress = cached.userProgress ?? userProgress;

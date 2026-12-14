@@ -203,8 +203,30 @@ class MalController extends BaseServiceData {
 
   static final http.Client _client = http.Client();
   final rateLimiter = RateLimiter();
+  final Map<String, Future<dynamic>> _inFlightQueries = {};
 
   Future<T?> executeQuery<T>(
+    String url, {
+    Map<String, String>? headers,
+    bool withNoHeaders = false,
+    bool force = false,
+    bool useToken = true,
+    bool show = true,
+    MalPriority? priority,
+  }) async {
+    final res = await executeQueryWithStatus<T>(
+      url,
+      headers: headers,
+      withNoHeaders: withNoHeaders,
+      force: force,
+      useToken: useToken,
+      show: show,
+      priority: priority,
+    );
+    return res.data;
+  }
+
+  Future<({T? data, int? statusCode})> executeQueryWithStatus<T>(
     String url, {
     Map<String, String>? headers,
     bool withNoHeaders = false,
@@ -233,14 +255,51 @@ class MalController extends BaseServiceData {
       }
     }
 
-    for (int attempt = 1; attempt <= 3; attempt++) {
+    final dedupKey = force ? null : '$T|$targetUrl|$withNoHeaders|$useToken';
+    if (dedupKey != null && _inFlightQueries.containsKey(dedupKey)) {
+      return await (_inFlightQueries[dedupKey]
+          as Future<({T? data, int? statusCode})>);
+    }
+
+    final future = _executeQueryWithStatusInternal<T>(
+      url: url,
+      targetUrl: targetUrl,
+      headers: headers,
+      withNoHeaders: withNoHeaders,
+      useToken: useToken,
+      effectivePriority: effectivePriority,
+    );
+
+    if (dedupKey != null) {
+      _inFlightQueries[dedupKey] = future;
+      try {
+        return await future;
+      } finally {
+        _inFlightQueries.remove(dedupKey);
+      }
+    }
+    return await future;
+  }
+
+  Future<({T? data, int? statusCode})> _executeQueryWithStatusInternal<T>({
+    required String url,
+    required String targetUrl,
+    required Map<String, String>? headers,
+    required bool withNoHeaders,
+    required bool useToken,
+    required MalPriority effectivePriority,
+  }) async {
+    bool refreshedOnce = false;
+    int maxAttempts = 3;
+
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         await getToken();
 
         final isAuthorizedEndpoint = targetUrl.contains("@me");
         if (isAuthorizedEndpoint && token.value.isEmpty) {
           // User is not logged into MAL; authorized endpoints cannot succeed
-          return null;
+          return (data: null, statusCode: 401);
         }
 
         final reqHeaders = <String, String>{};
@@ -249,7 +308,7 @@ class MalController extends BaseServiceData {
         if (!withNoHeaders) {
           reqHeaders["X-MAL-Client-ID"] = MalStrings.clientId;
           reqHeaders["Accept"] = "application/json";
-          if (token.value.isNotEmpty) {
+          if (useToken && token.value.isNotEmpty) {
             reqHeaders["Authorization"] = "Bearer ${token.value}";
           }
         }
@@ -271,60 +330,62 @@ class MalController extends BaseServiceData {
           final waitSec = (parsed != null && parsed > 0)
               ? parsed.clamp(3, 60)
               : (attempt * 3 + 2).clamp(3, 60);
-          debugPrint("MAL query returned 429. Setting cooldown for ${waitSec}s (attempt $attempt/3)...");
+          debugPrint("MAL query returned 429. Setting cooldown for ${waitSec}s (attempt $attempt/$maxAttempts)...");
           rateLimiter.setCooldown(Duration(seconds: waitSec));
           _showThrottledMalToast("MAL rate limit reached. Waiting ${waitSec}s...");
-          if (attempt < 3) {
+          if (attempt < maxAttempts) {
             continue;
           } else {
-            return null;
+            return (data: null, statusCode: 429);
           }
         }
 
-        // If token expired / unauthorized (401), attempt to refresh token once and retry
-        if (response.statusCode == 401 && token.value.isNotEmpty) {
+        // If token expired / unauthorized (401), refresh once and re-enter loop so 429/5xx still retry cleanly
+        if (response.statusCode == 401 && !refreshedOnce && token.value.isNotEmpty) {
           debugPrint("MAL query returned 401 for $targetUrl. Attempting token refresh...");
+          refreshedOnce = true;
           try {
             final refreshed = await refreshToken();
-            if (refreshed != null) {
-              reqHeaders["Authorization"] = "Bearer ${refreshed.accessToken}";
-              final retryRes = await rateLimiter.run(
-                () => _client.get(
-                  Uri.parse(targetUrl),
-                  headers: reqHeaders,
-                ),
-                priority: MalPriority.high,
-              );
-              if (retryRes.statusCode >= 200 && retryRes.statusCode < 300) {
-                final jsonResponse = json.decode(retryRes.body);
-                if (jsonResponse == null) return null;
-                return TypeFactory.get<T>(jsonResponse);
-              }
+            if (refreshed != null && attempt < maxAttempts) {
+              if (maxAttempts < 4) maxAttempts = 4;
+              continue;
             }
           } catch (e) {
             debugPrint("Failed to refresh MAL token on 401: $e");
           }
+          return (data: null, statusCode: 401);
+        }
+
+        if (response.statusCode >= 500) {
+          debugPrint("MAL query returned server status ${response.statusCode} (attempt $attempt/$maxAttempts)");
+          if (attempt < maxAttempts) {
+            await Future.delayed(Duration(milliseconds: 400 * attempt));
+            continue;
+          }
+          return (data: null, statusCode: response.statusCode);
         }
 
         if (response.statusCode >= 400) {
           debugPrint("MAL query returned status ${response.statusCode}: ${response.body}");
-          return null;
+          return (data: null, statusCode: response.statusCode);
         }
 
         final jsonResponse = json.decode(response.body);
-        if (jsonResponse == null) return null;
+        if (jsonResponse == null) {
+          return (data: null, statusCode: response.statusCode);
+        }
 
-        return TypeFactory.get<T>(jsonResponse);
+        return (data: TypeFactory.get<T>(jsonResponse), statusCode: response.statusCode);
       } catch (e) {
         debugPrint("MAL executeQuery error for $url: $e");
-        if (attempt < 3) {
+        if (attempt < maxAttempts) {
           await Future.delayed(Duration(milliseconds: 400 * attempt));
           continue;
         }
-        return null;
+        return (data: null, statusCode: null);
       }
     }
-    return null;
+    return (data: null, statusCode: null);
   }
 
   Future<http.Response?> executeMutation(
@@ -332,7 +393,10 @@ class MalController extends BaseServiceData {
     String method = 'PUT',
     Map<String, String>? body,
   }) async {
-    for (int attempt = 1; attempt <= 3; attempt++) {
+    bool refreshedOnce = false;
+    int maxAttempts = 3;
+
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         await getToken();
         if (token.value.isEmpty) {
@@ -368,44 +432,40 @@ class MalController extends BaseServiceData {
           final waitSec = (parsed != null && parsed > 0)
               ? parsed.clamp(3, 60)
               : (attempt * 3 + 2).clamp(3, 60);
-          debugPrint("MAL mutation returned 429. Setting cooldown for ${waitSec}s (attempt $attempt/3)...");
+          debugPrint("MAL mutation returned 429. Setting cooldown for ${waitSec}s (attempt $attempt/$maxAttempts)...");
           rateLimiter.setCooldown(Duration(seconds: waitSec));
           _showThrottledMalToast("MAL rate limit reached. Waiting ${waitSec}s...");
-          if (attempt < 3) {
+          if (attempt < maxAttempts) {
             continue;
           }
           return response;
         }
 
-        if (response.statusCode == 401 && token.value.isNotEmpty) {
+        if (response.statusCode == 401 && !refreshedOnce && token.value.isNotEmpty) {
           debugPrint("MAL mutation returned 401 for $url. Attempting token refresh...");
+          refreshedOnce = true;
           try {
             final refreshed = await refreshToken();
-            if (refreshed != null) {
-              reqHeaders["Authorization"] = "Bearer ${refreshed.accessToken}";
-              final retryRes = await rateLimiter.run(
-                () async {
-                  if (method.toUpperCase() == 'DELETE') {
-                    return await _client.delete(uri, headers: reqHeaders);
-                  } else if (method.toUpperCase() == 'PATCH') {
-                    return await _client.patch(uri, headers: reqHeaders, body: body);
-                  } else {
-                    return await _client.put(uri, headers: reqHeaders, body: body);
-                  }
-                },
-                priority: MalPriority.high,
-              );
-              return retryRes;
+            if (refreshed != null && attempt < maxAttempts) {
+              if (maxAttempts < 4) maxAttempts = 4;
+              continue;
             }
           } catch (e) {
             debugPrint("Failed to refresh MAL token on 401: $e");
           }
+          return response;
+        }
+
+        if (response.statusCode >= 500 && attempt < maxAttempts) {
+          debugPrint("MAL mutation returned ${response.statusCode} (attempt $attempt/$maxAttempts)");
+          await Future.delayed(Duration(milliseconds: 400 * attempt));
+          continue;
         }
 
         return response;
       } catch (e) {
         debugPrint("MAL executeMutation error ($method $url): $e");
-        if (attempt < 3) {
+        if (attempt < maxAttempts) {
           await Future.delayed(Duration(milliseconds: 400 * attempt));
           continue;
         }
@@ -479,25 +539,26 @@ class RateLimiter {
   void _processQueue() async {
     if (_isProcessing) return;
     _isProcessing = true;
+    try {
+      while (_highPriorityQueue.isNotEmpty || _normalPriorityQueue.isNotEmpty) {
+        final req = _highPriorityQueue.isNotEmpty
+            ? _highPriorityQueue.removeAt(0)
+            : _normalPriorityQueue.removeAt(0);
 
-    while (_highPriorityQueue.isNotEmpty || _normalPriorityQueue.isNotEmpty) {
-      final req = _highPriorityQueue.isNotEmpty
-          ? _highPriorityQueue.removeAt(0)
-          : _normalPriorityQueue.removeAt(0);
-
-      try {
-        final result = await _executeWithThrottling(req.action);
-        if (!req.completer.isCompleted) {
-          req.completer.complete(result);
-        }
-      } catch (e, s) {
-        if (!req.completer.isCompleted) {
-          req.completer.completeError(e, s);
+        try {
+          final result = await _executeWithThrottling(req.action);
+          if (!req.completer.isCompleted) {
+            req.completer.complete(result);
+          }
+        } catch (e, s) {
+          if (!req.completer.isCompleted) {
+            req.completer.completeError(e, s);
+          }
         }
       }
+    } finally {
+      _isProcessing = false;
     }
-
-    _isProcessing = false;
   }
 
   Future<T> _executeWithThrottling<T>(Future<T> Function() action) async {
@@ -541,6 +602,9 @@ class RateLimiter {
       _lastRequestEndTime = DateTime.now();
     }
   }
+
+  bool get isInCooldown =>
+      _cooldownUntil != null && _cooldownUntil!.isAfter(DateTime.now());
 
   void setCooldown(Duration duration) {
     final until = DateTime.now().add(duration);
