@@ -84,7 +84,12 @@ class MangaScreenState extends State<MangaScreen> {
                 ),
               ),
             ),
-            ServiceSwitcherBar(title: getString.manga.toUpperCase()),
+            ServiceSwitcherBar(
+              title: Provider.of<MediaServiceProvider>(
+                context,
+                listen: false,
+              ).currentService.navBarItem[2].label,
+            ),
             Positioned(
               bottom: 92,
               left: 8.0,
@@ -108,27 +113,42 @@ class MangaScreenState extends State<MangaScreen> {
                       context,
                       getString.genres,
                       "https://s4.anilist.co/file/anilistcdn/media/manga/banner/105778-wk5qQ7zAaTGl.jpg",
-                      onTap: () =>
-                          showGenrePickerSheet(context, SearchType.MANGA),
+                      onTap: () {
+                        final isSimkl =
+                            Provider.of<MediaServiceProvider>(
+                              context,
+                              listen: false,
+                            ).currentService.getName ==
+                            'Simkl';
+                        showGenrePickerSheet(
+                          context,
+                          isSimkl ? SearchType.SERIES : SearchType.MANGA,
+                        );
+                      },
                     ),
                     MediaCard(
                       context,
                       getString.topScore,
                       "https://s4.anilist.co/file/anilistcdn/media/manga/banner/30002-3TuoSMl20fUX.jpg",
                       onTap: () {
-                        final isMal =
+                        final currentName =
                             Provider.of<MediaServiceProvider>(
                               context,
                               listen: false,
-                            ).currentService.getName ==
-                            'MAL';
+                            ).currentService.getName;
+                        final isMal = currentName == 'MAL';
+                        final isSimkl = currentName == 'Simkl';
+                        final searchType =
+                            isSimkl ? SearchType.SERIES : SearchType.MANGA;
                         navigateToPage(
                           context,
                           SearchScreen(
-                            title: SearchType.MANGA,
+                            title: searchType,
                             args: SearchResults(
-                              type: SearchType.MANGA,
-                              sort: isMal ? 'all' : 'SCORE_DESC',
+                              type: searchType,
+                              sort: isSimkl
+                                  ? 'rank'
+                                  : (isMal ? 'all' : 'SCORE_DESC'),
                             ),
                           ),
                         );

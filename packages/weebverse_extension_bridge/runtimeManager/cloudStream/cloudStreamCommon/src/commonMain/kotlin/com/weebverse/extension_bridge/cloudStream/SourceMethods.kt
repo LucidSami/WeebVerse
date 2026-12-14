@@ -39,6 +39,67 @@ private fun isInvalidData(data: String): Boolean {
     return data.isEmpty() || data == "[]" || data == "about:blank"
 }
 
+private fun isCloudflareThrowable(t: Throwable?): Boolean {
+    var cur = t
+    var depth = 0
+    while (cur != null && depth < 8) {
+        val msg = cur.message ?: ""
+        if (msg.contains("CLOUDFLARE_CHALLENGE:", ignoreCase = true) ||
+            cur.javaClass.simpleName.contains("Cloudflare", ignoreCase = true)
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
+private fun isSessionOrCsrfError(t: Throwable?): Boolean {
+    var cur = t
+    var depth = 0
+    while (cur != null && depth < 8) {
+        val msg = cur.message?.lowercase() ?: ""
+        if (msg.contains("csrf") ||
+            msg.contains("token mismatch") ||
+            msg.contains("page expired") ||
+            Regex("""\b419\b""").containsMatchIn(msg)
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
+private fun resetProviderSessionState(provider: MainAPI) {
+    runCatching {
+        var cls: Class<*>? = provider.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (field in cls.declaredFields) {
+                val nameLower = field.name.lowercase()
+                field.isAccessible = true
+                when {
+                    (nameLower == "isinitialized" || nameLower == "initialized") &&
+                        (field.type == Boolean::class.javaPrimitiveType ||
+                            field.type == java.lang.Boolean::class.java) -> {
+                        field.setBoolean(provider, false)
+                    }
+                    nameLower in setOf("cookies", "wiredata", "headers", "session") -> {
+                        val v = field.get(provider)
+                        if (v is MutableMap<*, *>) {
+                            v.clear()
+                        }
+                    }
+                }
+            }
+            if (cls == MainAPI::class.java) break
+            cls = cls.superclass
+        }
+    }
+}
+
 class CloudStreamSourceMethods(val provider: MainAPI) {
 
     suspend fun getPopular(page: Int): Map<String, Any?> {
@@ -62,7 +123,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                 Logger.log("'${provider.name}' getMainPage failed, falling back to search: ${e.message}")
             }
         }
-        return search("", page)
+        return search("", page, throwOnError = false)
     }
 
     suspend fun getLatestUpdates(page: Int): Map<String, Any?> {
@@ -86,31 +147,73 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         return getPopular(page)
     }
 
-    suspend fun search(query: String, page: Int): Map<String, Any?> {
-        Logger.log( "Searching on '${provider.name}' for '$query' (page $page)...")
-        return try {
-            val res = provider.search(query, page)
-            if (res == null) {
-                Logger.log( "'${provider.name}' returned null search results.")
-                return mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
-            }
-            if (res.items.isEmpty()) {
-                Logger.log( "'${provider.name}' search returned 0 items.")
-            } else {
-                Logger.log( "'${provider.name}' search returned ${res.items.size} items (hasNext = ${res.hasNext}).")
-            }
-            mapOf(
-                "list" to res.items.map { it.toMap() },
-                "hasNextPage" to res.hasNext
+    private suspend fun executeSearch(query: String, page: Int): Map<String, Any?> {
+        val pagedRes = try {
+            provider.search(query, page)
+        } catch (_: NotImplementedError) {
+            null
+        }
+        if (pagedRes != null) {
+            Logger.log("'${provider.name}' search returned ${pagedRes.items.size} items (hasNext = ${pagedRes.hasNext}).")
+            return mapOf(
+                "list" to pagedRes.items.map { it.toMap() },
+                "hasNextPage" to pagedRes.hasNext
             )
+        }
+        if (page <= 1) {
+            val legacyRes = try {
+                provider.search(query)
+            } catch (_: NotImplementedError) {
+                null
+            }
+            if (legacyRes != null) {
+                Logger.log("'${provider.name}' legacy search returned ${legacyRes.size} items.")
+                return mapOf(
+                    "list" to legacyRes.map { it.toMap() },
+                    "hasNextPage" to false
+                )
+            }
+        }
+        Logger.log("'${provider.name}' returned null search results.")
+        return mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
+    }
+
+    suspend fun search(query: String, page: Int, throwOnError: Boolean = true): Map<String, Any?> {
+        if (query.isBlank()) {
+            return mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
+        }
+        Logger.log("Searching on '${provider.name}' for '$query' (page $page)...")
+        return try {
+            try {
+                executeSearch(query, page)
+            } catch (e: Exception) {
+                if (isSessionOrCsrfError(e)) {
+                    Logger.log("CSRF/session error during search on '${provider.name}', resetting session and retrying...")
+                    resetProviderSessionState(provider)
+                    executeSearch(query, page)
+                } else {
+                    throw e
+                }
+            }
         } catch (e: Exception) {
             Logger.log("ERROR: '${provider.name}' search failed for query '$query'", e)
+            if (isCloudflareThrowable(e) || throwOnError) throw e
             mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
         }
     }
 
     suspend fun getDetails(url: String): Map<String, Any?> {
-        val res = provider.load(url) ?: return mapOf(
+        val res = try {
+            provider.load(url)
+        } catch (e: Exception) {
+            if (isSessionOrCsrfError(e)) {
+                Logger.log("CSRF/session error during load on '${provider.name}', resetting session and retrying...")
+                resetProviderSessionState(provider)
+                provider.load(url)
+            } else {
+                throw e
+            }
+        } ?: return mapOf(
             "title" to null, "url" to url, "cover" to null,
             "description" to null, "episodes" to emptyList<Any>()
         )
@@ -119,12 +222,15 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             is TvSeriesLoadResponse -> res.episodes.mapIndexed { i, ep -> episodeToMap(ep, i + 1) }
             is AnimeLoadResponse -> {
                 res.episodes.flatMap { (key, epList) ->
-                    epList.map { it to key }
-                }
-                    .distinctBy { it.first.data }
-                    .mapIndexed { i, (ep, key) ->
-                        episodeToMap(ep, i + 1, mapOf("episodeGroup" to key))
+                    val label = key.name
+                    epList.mapIndexed { i, ep ->
+                        episodeToMap(
+                            ep,
+                            i + 1,
+                            mapOf("episodeGroup" to label, "scanlator" to label)
+                        )
                     }
+                }.distinctBy { "${it["url"]}|${it["scanlator"]}" }
             }
             is MovieLoadResponse -> {
                 val movieTopLevel = mapOf(
@@ -132,17 +238,73 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     "url" to res.dataUrl,
                     "episodeNumber" to 1.0,
                     "thumbnail" to res.posterUrl,
-                    "description" to null,
+                    "description" to res.plot,
                     "dateUpload" to null,
                     "scanlator" to null,
                     "filler" to false,
+                    "runTime" to res.duration,
+                    "isMovie" to true,
                 )
                 listOf(
-                    res.withExtraData(movieTopLevel, setOf("name", "dataUrl", "posterUrl"))
+                    res.withExtraData(movieTopLevel, setOf("name", "dataUrl", "posterUrl", "plot"))
                 )
+            }
+            is LiveStreamLoadResponse -> {
+                val liveTopLevel = mapOf(
+                    "name" to res.name,
+                    "url" to res.dataUrl,
+                    "episodeNumber" to 1.0,
+                    "thumbnail" to res.posterUrl,
+                    "description" to res.plot,
+                    "dateUpload" to null,
+                    "scanlator" to null,
+                    "filler" to false,
+                    "isMovie" to true,
+                )
+                listOf(
+                    res.withExtraData(liveTopLevel, setOf("name", "dataUrl", "posterUrl", "plot"))
+                )
+            }
+            is TorrentLoadResponse -> {
+                val targetUrl = res.magnet?.takeIf { it.isNotBlank() } ?: res.torrent ?: ""
+                if (targetUrl.isBlank()) {
+                    emptyList()
+                } else {
+                    val torrentTopLevel = mapOf(
+                        "name" to res.name,
+                        "url" to targetUrl,
+                        "episodeNumber" to 1.0,
+                        "thumbnail" to res.posterUrl,
+                        "description" to res.plot,
+                        "dateUpload" to null,
+                        "scanlator" to null,
+                        "filler" to false,
+                        "isMovie" to true,
+                    )
+                    listOf(
+                        res.withExtraData(torrentTopLevel, setOf("name", "magnet", "torrent", "posterUrl", "plot"))
+                    )
+                }
             }
             else -> emptyList()
         }
+
+        val seasonNames = when (res) {
+            is TvSeriesLoadResponse -> res.seasonNames
+            is AnimeLoadResponse -> res.seasonNames
+            else -> null
+        }?.map { s ->
+            mapOf(
+                "season" to s.season,
+                "name" to s.name,
+                "displaySeason" to s.displaySeason,
+            )
+        }
+
+        val isMovieType = res is MovieLoadResponse ||
+            res is LiveStreamLoadResponse ||
+            res is TorrentLoadResponse ||
+            res.type.isMovieType()
 
         val topLevel = mapOf(
             "title" to res.name,
@@ -152,9 +314,14 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             "author" to null,
             "artist" to null,
             "genre" to (res.tags ?: emptyList()),
-            "episodes" to episodes
+            "episodes" to episodes,
+            "tvType" to res.type.name,
+            "isMovie" to isMovieType,
+            "year" to res.year,
+            "duration" to res.duration,
+            "seasonNames" to seasonNames,
         )
-        val usedKeys = setOf("name", "url", "posterUrl", "plot", "tags")
+        val usedKeys = setOf("name", "url", "posterUrl", "plot", "tags", "type", "year", "duration", "seasonNames")
         return res.withExtraData(topLevel, usedKeys)
     }
 
@@ -164,114 +331,101 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             Logger.log("isInvalidData returned true for: $data")
             return emptyList()
         }
-        val links = CopyOnWriteArrayList<Map<String, Any?>>()
+        val rawLinks = CopyOnWriteArrayList<ExtractorLink>()
         val subtitles = CopyOnWriteArrayList<Map<String, Any?>>()
+        var cloudflareError: Exception? = null
+
+        val onSubtitle: (SubtitleFile) -> Unit = { subtitle ->
+            Logger.log("Subtitle found: ${subtitle.url}")
+            subtitles.add(
+                subtitle.withExtraData(
+                    mapOf(
+                        "file" to subtitle.url,
+                        "label" to subtitle.lang
+                    ),
+                    setOf("url", "lang")
+                )
+            )
+        }
+        val onLink: (ExtractorLink) -> Unit = { link ->
+            Logger.log("Link found: ${link.url}")
+            rawLinks.add(link)
+        }
 
         try {
-            provider.loadLinks(
-                data,
-                false,
-                { subtitle ->
-                     Logger.log("Subtitle found: ${subtitle.url}")
-                    subtitles.add(
-                        subtitle.withExtraData(
-                            mapOf(
-                                "file" to subtitle.url,
-                                "label" to subtitle.lang
-                            ),
-                            setOf("url", "lang")
-                        )
-                    )
-                },
-                { link ->
-                    Logger.log( "Link found: ${link.url}")
-                    links.add(linkToMap(link, subtitles.toList()))
-                }
-            )
+            provider.loadLinks(data, false, onSubtitle, onLink)
         } catch (e: Exception) {
-            val isJsonError = e.javaClass.name.contains("JsonParseException") ||
+            if (isSessionOrCsrfError(e) && rawLinks.isEmpty()) {
+                Logger.log("CSRF/session error during loadLinks on '${provider.name}', resetting session and retrying...")
+                resetProviderSessionState(provider)
+                try {
+                    provider.loadLinks(data, false, onSubtitle, onLink)
+                } catch (eRetry: Exception) {
+                    if (isCloudflareThrowable(eRetry)) cloudflareError = eRetry
+                    Logger.log("Retry loadLinks failed for $data", eRetry)
+                }
+            } else {
+                if (isCloudflareThrowable(e)) cloudflareError = e
+                val isJsonError = e.javaClass.name.contains("JsonParseException") ||
                     e.message?.contains("Unrecognized token") == true ||
                     e.message?.contains("was expecting") == true
 
-            if (isJsonError && data.startsWith("http")) {
-                val wrapped = "[{\"source\":\"$data\"}]"
-                Log.i(TAG, "Retrying loadLinks with wrapped JSON: $wrapped")
-                try {
-                    provider.loadLinks(
-                        wrapped,
-                        false,
-                        { subtitle ->
-                            Logger.log( "Subtitle found (wrapped): ${subtitle.url}")
-                            subtitles.add(
-                                subtitle.withExtraData(
-                                    mapOf(
-                                        "file" to subtitle.url,
-                                        "label" to subtitle.lang
-                                    ),
-                                    setOf("url", "lang")
-                                )
-                            )
-                        },
-                        { link ->
-                            Logger.log( "Link found (wrapped): ${link.url}")
-                            links.add(linkToMap(link, subtitles.toList()))
-                        }
-                    )
-                } catch (e2: Exception) {
-                    Logger.log( "Wrapped retry failed", e2)
+                if (isJsonError && data.startsWith("http")) {
+                    val wrapped = "[{\"source\":\"$data\"}]"
+                    Logger.log("Retrying loadLinks with wrapped JSON: $wrapped")
+                    try {
+                        provider.loadLinks(wrapped, false, onSubtitle, onLink)
+                    } catch (e2: Exception) {
+                        if (isCloudflareThrowable(e2) && cloudflareError == null) cloudflareError = e2
+                        Logger.log("Wrapped retry failed", e2)
+                    }
+                } else {
+                    Logger.log("loadLinks failed for $data", e)
                 }
-            } else {
-                Logger.log("loadLinks failed for $data", e)
             }
         }
 
-        if (links.isEmpty() && data.startsWith("http") && !data.contains("[{") && !data.contains("{\"")) {
-            Logger.log( "Smart Fallback: Calling provider.load($data)")
+        if (rawLinks.isEmpty() && data.startsWith("http") && !data.contains("[{") && !data.contains("{\"")) {
+            Logger.log("Smart Fallback: Calling provider.load($data)")
             var smartFallbackSucceeded = false
             try {
                 val extractedData = when (val res = provider.load(data)) {
                     is MovieLoadResponse -> res.dataUrl
                     is TvSeriesLoadResponse -> res.episodes.firstOrNull()?.data
                     is AnimeLoadResponse -> res.episodes.values.firstOrNull()?.firstOrNull()?.data
+                    is LiveStreamLoadResponse -> res.dataUrl
+                    is TorrentLoadResponse -> res.magnet?.takeIf { it.isNotBlank() } ?: res.torrent
                     else -> null
                 }
 
                 if (extractedData != null && !isInvalidData(extractedData) && extractedData != data) {
                     Logger.log("Smart Fallback successful, found dataUrl: $extractedData. Retrying loadLinks...")
-                    provider.loadLinks(
-                        extractedData,
-                        false,
-                        { subtitle ->
-                            subtitles.add(
-                                subtitle.withExtraData(
-                                    mapOf("file" to subtitle.url, "label" to subtitle.lang),
-                                    setOf("url", "lang")
-                                )
-                            )
-                        },
-                        { link ->
-                            links.add(linkToMap(link, subtitles.toList()))
-                        }
-                    )
-                    smartFallbackSucceeded = links.isNotEmpty()
+                    provider.loadLinks(extractedData, false, onSubtitle, onLink)
+                    smartFallbackSucceeded = rawLinks.isNotEmpty()
                 }
             } catch (e: Exception) {
-                Logger.log( "Smart Fallback failed for $data — falling through to loadExtractor", e)
+                if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
+                Logger.log("Smart Fallback failed for $data — falling through to loadExtractor", e)
             }
 
-            if (!smartFallbackSucceeded && links.isEmpty()) {
-                Logger.log( "Final resort: direct loadExtractor for: $data")
+            if (!smartFallbackSucceeded && rawLinks.isEmpty()) {
+                Logger.log("Final resort: direct loadExtractor for: $data")
                 try {
-                    loadExtractor(data, "", { }, { link ->
-                        links.add(linkToMap(link, emptyList()))
-                    })
+                    loadExtractor(data, "", onSubtitle, onLink)
                 } catch (e: Exception) {
-                    Logger.log( "Final resort loadExtractor also failed for $data", e)
+                    if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
+                    Logger.log("Final resort loadExtractor also failed for $data", e)
                 }
             }
         }
 
-         Logger.log("loadLinks returning ${links.size} links")
+        if (rawLinks.isEmpty() && cloudflareError != null) {
+            throw cloudflareError!!
+        }
+
+        val finalSubtitles = subtitles.distinctBy { it["file"]?.toString() ?: it.toString() }
+        val links = rawLinks.map { linkToMap(it, finalSubtitles) }
+        Logger.log("loadLinks returning ${links.size} links with ${finalSubtitles.size} subtitles")
         return links
     }
 
@@ -371,12 +525,18 @@ fun episodeToMap(
         "name" to ep.name,
         "url" to ep.data,
         "episodeNumber" to rawNum,
+        "season" to ep.season,
         "thumbnail" to ep.posterUrl,
         "description" to ep.description,
         "dateUpload" to ep.date?.toString(),
-        "scanlator" to null,
+        "rating" to ep.score?.toFloat(10)?.toString(),
+        "runTime" to ep.runTime,
+        "scanlator" to (additionalExtra["scanlator"] as? String),
         "filler" to false,
     )
-    val usedKeys = setOf("name", "data", "episode", "posterUrl", "description", "date")
+    val usedKeys = setOf(
+        "name", "data", "episode", "season", "posterUrl",
+        "description", "date", "score", "runTime"
+    )
     return ep.withExtraData(topLevel, usedKeys, additionalExtra)
 }

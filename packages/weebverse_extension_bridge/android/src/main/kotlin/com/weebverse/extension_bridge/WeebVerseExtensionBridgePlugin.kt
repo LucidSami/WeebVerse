@@ -866,6 +866,10 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 }
                 return
             }
+            "initClient" -> {
+                result.success(true)
+                return
+            }
             "getRegisteredProviders", "getInstalledExtensions" -> {
                 try {
                     result.success(call("csGetRegisteredProviders"))
@@ -879,6 +883,41 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         scope.launch {
             try {
                 val res: Any? = when (call.method) {
+                    "getPopular" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val apiName = (call.argument<String>("apiName")
+                            ?: (args?.get("apiName") as? String)
+                            ?: (args?.get("sourceId") as? String) ?: "").toString()
+                        val page = call.argument<Int>("page")
+                            ?: (args?.get("page") as? Int) ?: 1
+                        val parameters = call.argument<Map<String, Any?>>("parameters")
+                            ?: (args?.get("parameters") as? Map<String, Any?>)
+                        call("csGetPopular", ctx, apiName, page, parameters)
+                    }
+                    "getLatestUpdates" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val apiName = (call.argument<String>("apiName")
+                            ?: (args?.get("apiName") as? String)
+                            ?: (args?.get("sourceId") as? String) ?: "").toString()
+                        val page = call.argument<Int>("page")
+                            ?: (args?.get("page") as? Int) ?: 1
+                        val parameters = call.argument<Map<String, Any?>>("parameters")
+                            ?: (args?.get("parameters") as? Map<String, Any?>)
+                        call("csGetLatestUpdates", ctx, apiName, page, parameters)
+                    }
+                    "getLoadUrl" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val apiName = (call.argument<String>("apiName")
+                            ?: (args?.get("apiName") as? String)
+                            ?: (args?.get("sourceId") as? String) ?: "").toString()
+                        val syncName = (call.argument<String>("syncName")
+                            ?: (args?.get("syncName") as? String) ?: "").toString()
+                        val id = (call.argument<String>("id")
+                            ?: (args?.get("id") as? String) ?: "").toString()
+                        val sourcePlugin = call.argument<String>("sourcePlugin")
+                            ?: (args?.get("sourcePlugin") as? String)
+                        call("csGetLoadUrl", ctx, apiName, syncName, id, sourcePlugin)
+                    }
                     "loadPlugin" -> {
                         val path = call.argument<String>("path")
                             ?: (call.arguments as? Map<*, *>)?.get("path") as? String
@@ -911,8 +950,10 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                             ?: (args?.get("sourceId") as? String))?.toString()
                         val page = call.argument<Int>("page")
                             ?: (args?.get("page") as? Int) ?: 1
-                        val parameters = call.argument<Map<String, Any?>>("parameters")
+                        val sp = call.argument<String>("sourcePlugin") ?: (args?.get("sourcePlugin") as? String)
+                        val baseParams = call.argument<Map<String, Any?>>("parameters")
                             ?: (args?.get("parameters") as? Map<String, Any?>)
+                        val parameters = if (sp != null) (baseParams ?: emptyMap()) + ("sourcePlugin" to sp) else baseParams
                         call("csSearch", ctx, query, apiName, page, parameters)
                     }
                     "getDetail", "load" -> {
@@ -924,8 +965,12 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         val url = (call.argument<String>("url")
                             ?: (args?.get("url") as? String)
                             ?: (mediaMap["url"] as? String) ?: "").toString()
-                        val parameters = call.argument<Map<String, Any?>>("parameters")
+                        val sp = call.argument<String>("sourcePlugin")
+                            ?: (args?.get("sourcePlugin") as? String)
+                            ?: (mediaMap["sourcePlugin"] as? String)
+                        val baseParams = call.argument<Map<String, Any?>>("parameters")
                             ?: (args?.get("parameters") as? Map<String, Any?>)
+                        val parameters = if (sp != null) (baseParams ?: emptyMap()) + ("sourcePlugin" to sp) else baseParams
                         call("csGetDetail", ctx, apiName, url, parameters)
                     }
                     "getVideoList", "loadLinks" -> {
@@ -937,8 +982,12 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         val url = (call.argument<String>("url")
                             ?: (args?.get("url") as? String)
                             ?: (epMap["url"] as? String) ?: "").toString()
-                        val parameters = call.argument<Map<String, Any?>>("parameters")
+                        val sp = call.argument<String>("sourcePlugin")
+                            ?: (args?.get("sourcePlugin") as? String)
+                            ?: (epMap["sourcePlugin"] as? String)
+                        val baseParams = call.argument<Map<String, Any?>>("parameters")
                             ?: (args?.get("parameters") as? Map<String, Any?>)
+                        val parameters = if (sp != null) (baseParams ?: emptyMap()) + ("sourcePlugin" to sp) else baseParams
                         call("csGetVideoList", ctx, apiName, url, parameters)
                     }
                     "deletePlugin" -> {

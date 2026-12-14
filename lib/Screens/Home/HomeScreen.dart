@@ -1,5 +1,4 @@
 import 'package:weebverse/Functions/Extensions.dart';
-import 'package:weebverse/Theme/LanguageSwitcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:get/get.dart';

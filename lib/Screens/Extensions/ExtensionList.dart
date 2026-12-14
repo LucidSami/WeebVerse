@@ -127,6 +127,9 @@ class _ExtensionListState extends State<ExtensionList> {
         case ItemType.novel:
           await extension.fetchInstalledNovelExtensions();
           break;
+        case ItemType.movie:
+          await extension.fetchInstalledMovieExtensions();
+          break;
       }
 
       if (extension.loadRepos(widget.itemType).isNotEmpty) {
@@ -144,6 +147,9 @@ class _ExtensionListState extends State<ExtensionList> {
           break;
         case ItemType.novel:
           await extension.fetchNovelExtensions();
+          break;
+        case ItemType.movie:
+          await extension.fetchMovieExtensions();
           break;
       }
     }

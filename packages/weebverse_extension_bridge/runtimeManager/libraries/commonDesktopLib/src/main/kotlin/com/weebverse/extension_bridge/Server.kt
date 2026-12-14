@@ -89,6 +89,15 @@ object Server {
         "getInstalledNovelExtensions" ->
             api.getInstalledNovelExtensions(params["path"].asString)
 
+        "getInstalledMovieExtensions" ->
+            api.getInstalledMovieExtensions(params["path"].asString)
+
+        "getLoadUrl" -> api.getLoadUrl(
+            params["sourceId"].asString,
+            params["syncName"].asString,
+            params["id"].asString,
+        )
+
         "getPopular" -> api.getPopular(
             params["sourceId"].asString,
             params["isAnime"].asBoolean,

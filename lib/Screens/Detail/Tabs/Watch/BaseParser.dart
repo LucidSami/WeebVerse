@@ -32,13 +32,16 @@ abstract class BaseParser extends GetxController {
   StreamSubscription<List<Source>>? _sourceListSubscription;
   Worker? _managerWorker;
   Worker? _languageWorker;
+
+  static ItemType itemTypeForMedia(Media media) {
+    if (media.simkl) return ItemType.movie;
+    if (media.anime != null) return ItemType.anime;
+    if (isNovelMedia(media)) return ItemType.novel;
+    return ItemType.manga;
+  }
+
   void initSourceList(Media media) {
-    final isAnime = media.anime != null;
-    final itemType = isAnime
-        ? ItemType.anime
-        : isNovelMedia(media)
-        ? ItemType.novel
-        : ItemType.manga;
+    final itemType = itemTypeForMedia(media);
 
     final extensionManager = Get.find<ExtensionManager>();
     String orderKey =
@@ -141,6 +144,8 @@ abstract class BaseParser extends GetxController {
           manager.fetchInstalledMangaExtensions();
         } else if (itemType == ItemType.novel) {
           manager.fetchInstalledNovelExtensions();
+        } else if (itemType == ItemType.movie) {
+          manager.fetchInstalledMovieExtensions();
         }
       }
 
@@ -273,6 +278,52 @@ abstract class BaseParser extends GetxController {
       Object? cloudflareError;
       final attemptedQueries = <String>{};
 
+      if (mediaData.simkl &&
+          mediaData.idImdb != null &&
+          mediaData.idImdb!.isNotEmpty) {
+        final methods = source.methods;
+        if (methods is CloudStreamSourceMethods) {
+          final directUrl = await methods.getLoadUrl('Imdb', mediaData.idImdb!);
+          if (directUrl != null && directUrl.isNotEmpty) {
+            bestMatch = DMedia(
+              title: mediaData.mainName(),
+              cover: mediaData.cover,
+              url: directUrl,
+            );
+            bestScore = 1.0;
+          }
+        }
+      }
+
+      double scoreCandidate(DMedia m) {
+        var score = MediaNameAdapter.scoreAgainstTitles(
+          m.title,
+          targetTitles,
+          ratio,
+          mediaData.format,
+        );
+        if (mediaData.simkl) {
+          final targetYear = mediaData.startDate?.year;
+          if (targetYear != null && m.year != null) {
+            if (m.year == targetYear) {
+              score += 0.12;
+            } else if ((m.year! - targetYear).abs() > 2) {
+              score -= 0.12;
+            }
+          }
+          if (m.isMovie != null) {
+            score += (m.isMovie == mediaData.isSimklMovie) ? 0.10 : -0.15;
+          } else if (m.tvType != null) {
+            final t = m.tvType!.toLowerCase();
+            final looksMovie = t.contains('movie');
+            final looksSeries = t.contains('series') || t.contains('tv');
+            if (mediaData.isSimklMovie && looksMovie) score += 0.10;
+            if (!mediaData.isSimklMovie && looksSeries) score += 0.10;
+          }
+        }
+        return score.clamp(0.0, 1.5);
+      }
+
       Future<bool> searchCandidate(String queryText) async {
         final cleanQuery = queryText.trim();
         if (cleanQuery.isEmpty) return true;
@@ -285,29 +336,10 @@ abstract class BaseParser extends GetxController {
               .toList();
           if (validList.isEmpty) return true;
 
-          validList.sort((a, b) {
-            final aScore = MediaNameAdapter.scoreAgainstTitles(
-              a.title,
-              targetTitles,
-              ratio,
-              mediaData.format,
-            );
-            final bScore = MediaNameAdapter.scoreAgainstTitles(
-              b.title,
-              targetTitles,
-              ratio,
-              mediaData.format,
-            );
-            return bScore.compareTo(aScore);
-          });
+          validList.sort((a, b) => scoreCandidate(b).compareTo(scoreCandidate(a)));
 
           final top = validList.first;
-          final topScore = MediaNameAdapter.scoreAgainstTitles(
-            top.title,
-            targetTitles,
-            ratio,
-            mediaData.format,
-          );
+          final topScore = scoreCandidate(top);
           if (bestMatch == null || topScore > bestScore) {
             bestMatch = top;
             bestScore = topScore;
@@ -324,70 +356,72 @@ abstract class BaseParser extends GetxController {
         }
       }
 
-      // Phase 1: Preferred / English title
-      final mainName = mediaData.mainName();
-      var shouldContinue = await searchCandidate(mainName);
+      if (bestMatch == null) {
+        // Phase 1: Preferred / English title
+        final mainName = mediaData.mainName();
+        var shouldContinue = await searchCandidate(mainName);
 
-      // Phase 2: Romaji title if different and not yet exact
-      final romajiName = mediaData.nameRomaji;
-      if (shouldContinue &&
-          (bestMatch == null || bestScore < 0.95) &&
-          romajiName.isNotEmpty &&
-          romajiName != mainName) {
-        shouldContinue = await searchCandidate(romajiName);
-      }
-
-      // Phase 3: Stripped / simplified title (drops subtitle/tags)
-      if (shouldContinue && (bestMatch == null || bestScore < 0.85)) {
-        final strippedMain = MediaNameAdapter.stripSubtitle(mainName);
-        if (strippedMain.isNotEmpty &&
-            strippedMain != mainName &&
-            strippedMain != romajiName) {
-          shouldContinue = await searchCandidate(strippedMain);
-        }
+        // Phase 2: Romaji title if different and not yet exact
+        final romajiName = mediaData.nameRomaji;
         if (shouldContinue &&
-            (bestMatch == null || bestScore < 0.85) &&
-            romajiName.isNotEmpty) {
-          final strippedRomaji = MediaNameAdapter.stripSubtitle(romajiName);
-          if (strippedRomaji.isNotEmpty &&
-              strippedRomaji != romajiName &&
-              strippedRomaji != strippedMain &&
-              strippedRomaji != mainName) {
-            shouldContinue = await searchCandidate(strippedRomaji);
-          }
+            (bestMatch == null || bestScore < 0.95) &&
+            romajiName.isNotEmpty &&
+            romajiName != mainName) {
+          shouldContinue = await searchCandidate(romajiName);
         }
-      }
 
-      // Phase 4: Synonyms (up to first 4 non-empty unique entries)
-      if (shouldContinue && (bestMatch == null || bestScore < 0.80)) {
-        int tried = 0;
-        for (final rawSynonym in mediaData.synonyms) {
-          final synonym = rawSynonym.trim();
-          if (synonym.isEmpty ||
-              synonym == mainName ||
-              synonym == romajiName) {
-            continue;
+        // Phase 3: Stripped / simplified title (drops subtitle/tags)
+        if (shouldContinue && (bestMatch == null || bestScore < 0.85)) {
+          final strippedMain = MediaNameAdapter.stripSubtitle(mainName);
+          if (strippedMain.isNotEmpty &&
+              strippedMain != mainName &&
+              strippedMain != romajiName) {
+            shouldContinue = await searchCandidate(strippedMain);
           }
-          shouldContinue = await searchCandidate(synonym);
-          tried++;
-          if (!shouldContinue || bestScore >= 0.92 || tried >= 4) {
-            break;
+          if (shouldContinue &&
+              (bestMatch == null || bestScore < 0.85) &&
+              romajiName.isNotEmpty) {
+            final strippedRomaji = MediaNameAdapter.stripSubtitle(romajiName);
+            if (strippedRomaji.isNotEmpty &&
+                strippedRomaji != romajiName &&
+                strippedRomaji != strippedMain &&
+                strippedRomaji != mainName) {
+              shouldContinue = await searchCandidate(strippedRomaji);
+            }
           }
         }
-      }
 
-      // Phase 5: Heavy-normalized alphanumeric queries for strict site engines
-      if (shouldContinue && (bestMatch == null || bestScore < 0.72)) {
-        final heavyMain = MediaNameAdapter.heavyNormalizeQuery(mainName);
-        if (heavyMain.isNotEmpty) {
-          shouldContinue = await searchCandidate(heavyMain);
+        // Phase 4: Synonyms (up to first 4 non-empty unique entries)
+        if (shouldContinue && (bestMatch == null || bestScore < 0.80)) {
+          int tried = 0;
+          for (final rawSynonym in mediaData.synonyms) {
+            final synonym = rawSynonym.trim();
+            if (synonym.isEmpty ||
+                synonym == mainName ||
+                synonym == romajiName) {
+              continue;
+            }
+            shouldContinue = await searchCandidate(synonym);
+            tried++;
+            if (!shouldContinue || bestScore >= 0.92 || tried >= 4) {
+              break;
+            }
+          }
         }
-        if (shouldContinue &&
-            (bestMatch == null || bestScore < 0.80) &&
-            romajiName.isNotEmpty) {
-          final heavyRomaji = MediaNameAdapter.heavyNormalizeQuery(romajiName);
-          if (heavyRomaji.isNotEmpty && heavyRomaji != heavyMain) {
-            shouldContinue = await searchCandidate(heavyRomaji);
+
+        // Phase 5: Heavy-normalized alphanumeric queries for strict site engines
+        if (shouldContinue && (bestMatch == null || bestScore < 0.72)) {
+          final heavyMain = MediaNameAdapter.heavyNormalizeQuery(mainName);
+          if (heavyMain.isNotEmpty) {
+            shouldContinue = await searchCandidate(heavyMain);
+          }
+          if (shouldContinue &&
+              (bestMatch == null || bestScore < 0.80) &&
+              romajiName.isNotEmpty) {
+            final heavyRomaji = MediaNameAdapter.heavyNormalizeQuery(romajiName);
+            if (heavyRomaji.isNotEmpty && heavyRomaji != heavyMain) {
+              shouldContinue = await searchCandidate(heavyRomaji);
+            }
           }
         }
       }
@@ -444,36 +478,50 @@ abstract class BaseParser extends GetxController {
     }
   }
 
-  static String responseCacheKey(Source source, int mediaId) =>
-      "${source.managerId ?? source.runtimeType}_${source.id ?? source.name}_${mediaId}_source";
+  static String responseCacheKey(
+    Source source,
+    int mediaId, {
+    bool isSimkl = false,
+  }) =>
+      "${isSimkl ? 'simkl_' : ''}${source.managerId ?? source.runtimeType}_${source.id ?? source.name}_${mediaId}_source";
 
   static String legacyResponseCacheKey(Source source, int mediaId) =>
       "${source.name}_${mediaId}_source";
 
   ShowResponse? _loadShowResponse(Source source, Media mediaData) {
-    final key = responseCacheKey(source, mediaData.id);
+    final key = responseCacheKey(
+      source,
+      mediaData.id,
+      isSimkl: mediaData.simkl,
+    );
     final current = loadCustomData<ShowResponse?>(key);
     if (current != null) return current;
 
-    final legacyKey = legacyResponseCacheKey(source, mediaData.id);
-    if (legacyKey != key) {
-      final legacy = loadCustomData<ShowResponse?>(legacyKey);
-      if (legacy != null) {
-        saveCustomData<ShowResponse>(key, legacy);
-        removeCustomData(legacyKey);
-        final legacyMemo = loadCustomData<String>('${legacyKey}_memo');
-        if (legacyMemo != null && legacyMemo.isNotEmpty) {
-          saveCustomData<String>('${key}_memo', legacyMemo);
-          removeCustomData('${legacyKey}_memo');
+    if (!mediaData.simkl) {
+      final legacyKey = legacyResponseCacheKey(source, mediaData.id);
+      if (legacyKey != key) {
+        final legacy = loadCustomData<ShowResponse?>(legacyKey);
+        if (legacy != null) {
+          saveCustomData<ShowResponse>(key, legacy);
+          removeCustomData(legacyKey);
+          final legacyMemo = loadCustomData<String>('${legacyKey}_memo');
+          if (legacyMemo != null && legacyMemo.isNotEmpty) {
+            saveCustomData<String>('${key}_memo', legacyMemo);
+            removeCustomData('${legacyKey}_memo');
+          }
+          return legacy;
         }
-        return legacy;
       }
     }
     return null;
   }
 
   String? _loadShowMemo(Source source, Media mediaData) {
-    final key = responseCacheKey(source, mediaData.id);
+    final key = responseCacheKey(
+      source,
+      mediaData.id,
+      isSimkl: mediaData.simkl,
+    );
     return loadCustomData<String>('${key}_memo');
   }
 
@@ -491,7 +539,11 @@ abstract class BaseParser extends GetxController {
       link: response.url,
       coverUrl: response.cover,
     );
-    final key = responseCacheKey(source, mediaData.id);
+    final key = responseCacheKey(
+      source,
+      mediaData.id,
+      isSimkl: mediaData.simkl,
+    );
     saveCustomData<ShowResponse>(key, show);
     final memo = response.memo;
     if (memo != null && memo.isNotEmpty) {
@@ -502,12 +554,18 @@ abstract class BaseParser extends GetxController {
   }
 
   void clearResponseCache(Source source, Media mediaData) {
-    final key = responseCacheKey(source, mediaData.id);
+    final key = responseCacheKey(
+      source,
+      mediaData.id,
+      isSimkl: mediaData.simkl,
+    );
     final legacyKey = legacyResponseCacheKey(source, mediaData.id);
     removeCustomData(key);
     removeCustomData('${key}_memo');
-    removeCustomData(legacyKey);
-    removeCustomData('${legacyKey}_memo');
+    if (!mediaData.simkl) {
+      removeCustomData(legacyKey);
+      removeCustomData('${legacyKey}_memo');
+    }
     searchMedia(source, mediaData);
   }
 

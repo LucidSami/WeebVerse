@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../Api/Anilist/Anilist.dart';
 import '../Api/MyAnimeList/Screen/Widgets/MalSearchFilter.dart';
+import '../Api/Simkl/SimklStrings.dart';
 import '../DataClass/SearchResults.dart';
 import '../Functions/Extensions.dart';
 import '../Functions/Function.dart';
@@ -31,16 +32,21 @@ const List<String> defaultAnilistGenres = [
 Future<void> showGenrePickerSheet(BuildContext context, SearchType type) async {
   final service = context.currentService(listen: false);
   final isMal = service.getName == 'MAL';
+  final isSimkl = service.getName == 'Simkl' ||
+      type == SearchType.MOVIES ||
+      type == SearchType.SERIES;
 
-  final List<String> genres = isMal
-      ? (type == SearchType.ANIME
-          ? List<String>.from(MalSearchFilter.malAnimeGenres)
-          : List<String>.from(MalSearchFilter.malMangaGenres))
-      : List<String>.from(
-          (Anilist.genres != null && Anilist.genres!.isNotEmpty)
-              ? Anilist.genres!
-              : defaultAnilistGenres,
-        );
+  final List<String> genres = isSimkl
+      ? List<String>.from(SimklStrings.genres)
+      : isMal
+          ? (type == SearchType.ANIME
+              ? List<String>.from(MalSearchFilter.malAnimeGenres)
+              : List<String>.from(MalSearchFilter.malMangaGenres))
+          : List<String>.from(
+              (Anilist.genres != null && Anilist.genres!.isNotEmpty)
+                  ? Anilist.genres!
+                  : defaultAnilistGenres,
+            );
 
   genres.sort();
 

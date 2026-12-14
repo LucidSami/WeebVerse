@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:weebverse/Preferences/IsarDataClasses/MediaSettings/MediaSettings.dart';
+import 'package:weebverse_extension_bridge/Services/CloudStream/CloudStreamAndroid/Models/CloudStreamSource.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -9,6 +12,7 @@ import '../../../../../Widgets/CustomBottomDialog.dart';
 import '../../../../../Widgets/DropdownMenu.dart';
 import '../../../../Extensions/ExtensionSettings/SourcePreferenceScreen.dart';
 import '../../../../Settings/language.dart';
+import '../BaseParser.dart';
 
 class SourceSelector extends StatefulWidget {
   final Source? currentSource;
@@ -35,12 +39,7 @@ class SourceSelector extends StatefulWidget {
 class _SourceSelectorState extends State<SourceSelector> {
   @override
   Widget build(BuildContext context) {
-    final isAnime = widget.mediaData.anime != null;
-    final itemType = isAnime
-        ? ItemType.anime
-        : isNovelMedia(widget.mediaData)
-            ? ItemType.novel
-            : ItemType.manga;
+    final itemType = BaseParser.itemTypeForMedia(widget.mediaData);
 
     final extensionManager = Get.find<ExtensionManager>();
     final theme = Theme.of(context).colorScheme;
@@ -309,6 +308,14 @@ class _SourceSelectorState extends State<SourceSelector> {
   }
 
   Future<void> loadPreferences(Source source) async {
+    if (Platform.isAndroid &&
+        source is CSource &&
+        source.hasSettings &&
+        source.methods is CloudStreamSourceMethods) {
+      final opened =
+          await (source.methods as CloudStreamSourceMethods).openNativeSettings();
+      if (opened) return;
+    }
     var preference = await source.methods.getPreference();
     if (preference.isEmpty) {
       snackString("Source doesn't have any settings");

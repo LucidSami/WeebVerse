@@ -47,6 +47,8 @@ class SettingsExtensionsScreenState extends BaseSettingsScreen {
       const SizedBox(height: 12),
       Obx(() => managerCard(title: "Novel Extensions", type: ItemType.novel)),
       const SizedBox(height: 12),
+      Obx(() => managerCard(title: "Movies & TV Extensions", type: ItemType.movie)),
+      const SizedBox(height: 12),
       SettingsAdaptor(settings: _buildSettings(context)),
     ];
   }
@@ -70,6 +72,7 @@ class SettingsExtensionsScreenState extends BaseSettingsScreen {
                   ItemType.anime => Icons.movie_filter_rounded,
                   ItemType.manga => Icons.import_contacts,
                   ItemType.novel => Icons.book_rounded,
+                  ItemType.movie => Icons.live_tv_rounded,
                 }, color: theme.primary),
                 const SizedBox(width: 12),
                 Expanded(

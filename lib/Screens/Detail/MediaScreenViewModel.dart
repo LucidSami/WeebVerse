@@ -44,6 +44,50 @@ class MediaPageViewModel extends GetxController {
   List<TextSpan> buildMediaDetailsSpans(Media mediaData, BuildContext context) {
     final List<TextSpan> spans = [];
     var theme = Theme.of(context).colorScheme;
+    if (mediaData.simkl) {
+      if (mediaData.isSimklMovie) {
+        final watched = mediaData.userStatus == 'COMPLETED' ||
+            (mediaData.userProgress ?? 0) >= 1;
+        spans.add(TextSpan(
+          text: watched ? 'Watched' : 'Movie',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: watched ? theme.secondary : theme.onSurface,
+          ),
+        ));
+        if (mediaData.runtimeMinutes != null && mediaData.runtimeMinutes! > 0) {
+          spans.add(TextSpan(text: '  •  ${mediaData.runtimeMinutes}m'));
+        }
+        if (mediaData.certification != null &&
+            mediaData.certification!.isNotEmpty) {
+          spans.add(TextSpan(text: '  •  ${mediaData.certification}'));
+        }
+        return spans;
+      }
+
+      if (mediaData.userStatus != null) {
+        spans.add(TextSpan(
+          text: 'S${mediaData.userSeason ?? 1} E${mediaData.userProgress ?? 0}',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: theme.secondary,
+          ),
+        ));
+        spans.add(TextSpan(text: ' ${getString.outOf} '));
+      } else {
+        spans.add(TextSpan(text: '${getString.totalOf} '));
+      }
+      final eps = mediaData.anime?.totalEpisodes;
+      spans.add(TextSpan(
+        text: (eps != null && eps > 0) ? '$eps' : '??',
+        style: TextStyle(color: theme.onSurface, fontWeight: FontWeight.bold),
+      ));
+      if (mediaData.totalSeasons != null && mediaData.totalSeasons! > 0) {
+        spans.add(TextSpan(text: '  •  ${mediaData.totalSeasons} Seasons'));
+      }
+      return spans;
+    }
+
     if (mediaData.userStatus != null) {
       spans.add(TextSpan(
         text: mediaData.anime != null

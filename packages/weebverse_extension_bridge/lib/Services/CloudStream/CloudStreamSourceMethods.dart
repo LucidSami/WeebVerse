@@ -24,6 +24,18 @@ class CloudStreamSourceMethods<T extends Source>
     extends BridgeSourceMethods<T> {
   CloudStreamSourceMethods(super.source, super.bridge);
 
+  @override
+  bool get isAnime =>
+      source.itemType == ItemType.anime || source.itemType == ItemType.movie;
+
+  Map<String, dynamic> _withSourcePlugin(Map<String, dynamic> args) {
+    final plugin = source.sourcePlugin?.trim();
+    if (plugin != null && plugin.isNotEmpty) {
+      args['sourcePlugin'] = plugin;
+    }
+    return args;
+  }
+
   static bool _isCloudflareError(Object error) {
     final msg = error.toString();
     final lower = msg.toLowerCase();
@@ -44,68 +56,109 @@ class CloudStreamSourceMethods<T extends Source>
     if (cleanQuery.isEmpty) {
       return Pages(list: [], hasNextPage: false);
     }
-    final result = await bridge.call<Map<String, dynamic>>('search', {
-      'apiName': source.id,
-      'sourceId': source.id,
-      'isAnime': isAnime,
-      'query': cleanQuery,
-      'page': page,
-    });
+    final result = await bridge.call<Map<String, dynamic>>(
+      'search',
+      _withSourcePlugin({
+        'apiName': source.id,
+        'sourceId': source.id,
+        'isAnime': isAnime,
+        'query': cleanQuery,
+        'page': page,
+      }),
+    );
     return compute(Pages.fromJson, result);
   }
 
   @override
   Future<Pages> getPopular(int page) async {
-    if (Platform.isAndroid) {
-      return Pages(list: [], hasNextPage: false);
-    }
-    return super.getPopular(page);
+    final result = await bridge.call<Map<String, dynamic>>(
+      'getPopular',
+      _withSourcePlugin({
+        'apiName': source.id,
+        'sourceId': source.id,
+        'isAnime': isAnime,
+        'page': page,
+      }),
+    );
+    return compute(Pages.fromJson, result);
   }
 
   @override
   Future<Pages> getLatestUpdates(int page) async {
-    if (Platform.isAndroid) {
-      return Pages(list: [], hasNextPage: false);
+    final result = await bridge.call<Map<String, dynamic>>(
+      'getLatestUpdates',
+      _withSourcePlugin({
+        'apiName': source.id,
+        'sourceId': source.id,
+        'isAnime': isAnime,
+        'page': page,
+      }),
+    );
+    return compute(Pages.fromJson, result);
+  }
+
+  Future<String?> getLoadUrl(String syncName, String id) async {
+    try {
+      final args = _withSourcePlugin({
+        'apiName': source.id,
+        'sourceId': source.id,
+        'syncName': syncName,
+        'id': id,
+      });
+      final dynamic result = Platform.isAndroid
+          ? await const MethodChannel('cloudstreamExtensionBridge')
+              .invokeMethod<dynamic>('getLoadUrl', args)
+          : await bridge.call<dynamic>('getLoadUrl', args);
+      final url = result?.toString().trim();
+      if (url == null || url.isEmpty || url == 'null') return null;
+      return url;
+    } catch (_) {
+      return null;
     }
-    return super.getLatestUpdates(page);
   }
 
   @override
   Future<DMedia> getDetail(DMedia media) async {
-    final result = await bridge.call<Map<String, dynamic>>('getDetail', {
-      'apiName': source.id,
-      'sourceId': source.id,
-      'isAnime': isAnime,
-      'url': media.url,
-      'media': jsonEncode({
-        'title': media.title,
+    final result = await bridge.call<Map<String, dynamic>>(
+      'getDetail',
+      _withSourcePlugin({
+        'apiName': source.id,
+        'sourceId': source.id,
+        'isAnime': isAnime,
         'url': media.url,
-        'thumbnail_url': media.cover,
-        'description': media.description,
-        'author': media.author,
-        'artist': media.artist,
-        'genre': media.genre,
+        'media': jsonEncode({
+          'title': media.title,
+          'url': media.url,
+          'thumbnail_url': media.cover,
+          'description': media.description,
+          'author': media.author,
+          'artist': media.artist,
+          'genre': media.genre,
+        }),
       }),
-    });
+    );
     return compute(DMedia.fromCs, result);
   }
 
   @override
   Future<List<Video>> getVideoList(DEpisode episode) async {
     try {
-      final result = await bridge.call<List<dynamic>>('getVideoList', {
-        'apiName': source.id,
-        'sourceId': source.id,
-        'isAnime': isAnime,
-        'url': episode.url,
-        'episode': jsonEncode({
-          'name': episode.originalName ?? episode.name,
+      final result = await bridge.call<List<dynamic>>(
+        'getVideoList',
+        _withSourcePlugin({
+          'apiName': source.id,
+          'sourceId': source.id,
+          'isAnime': isAnime,
           'url': episode.url,
-          'episode_number':
-              episode.originalEpisodeNumber ?? episode.episodeNumber,
+          'episode': jsonEncode({
+            'name': episode.originalName ?? episode.name,
+            'url': episode.url,
+            'episode_number':
+                episode.originalEpisodeNumber ?? episode.episodeNumber,
+          }),
         }),
-      });
-      return compute(_parseCloudStreamVideos, result);
+      );
+      return await compute(_parseCloudStreamVideos, result);
     } catch (e) {
       if (_isCloudflareError(e)) {
         rethrow;
@@ -122,17 +175,78 @@ class CloudStreamSourceMethods<T extends Source>
     }
     final token = 'cs_${DateTime.now().microsecondsSinceEpoch}';
     final controller = StreamController<List<Video>>();
+    final emittedVideos = <Video>[];
+    final sharedSubtitles = <Track>[];
+
+    List<Track> mergeSubs(List<Track>? existing) {
+      final merged = List<Track>.from(existing ?? const <Track>[]);
+      for (final s in sharedSubtitles) {
+        final sf = s.file?.trim();
+        if (sf != null &&
+            sf.isNotEmpty &&
+            !merged.any((m) => m.file?.trim() == sf)) {
+          merged.add(s);
+        }
+      }
+      return merged;
+    }
 
     final subscription = videoStreamChannel.receiveBroadcastStream({
       'apiName': source.id,
       'url': episode.url,
-      'parameters': {'token': token},
+      'parameters': {
+        'token': token,
+        if (source.sourcePlugin != null && source.sourcePlugin!.isNotEmpty)
+          'sourcePlugin': source.sourcePlugin,
+      },
     }).listen(
       (event) {
         try {
           final Map<String, dynamic> data =
               Map<String, dynamic>.from(event as Map);
-          final video = Video.fromCs(data);
+          if (data['_eventType'] == 'subtitle') {
+            final track = Track.fromJson(data);
+            final file = track.file?.trim();
+            if (file != null &&
+                file.isNotEmpty &&
+                !sharedSubtitles.any((t) => t.file?.trim() == file)) {
+              sharedSubtitles.add(track);
+              if (emittedVideos.isNotEmpty && !controller.isClosed) {
+                final updated = emittedVideos
+                    .map(
+                      (v) => Video(
+                        v.title,
+                        v.url,
+                        v.quality,
+                        headers: v.headers,
+                        subtitles: mergeSubs(v.subtitles),
+                        audios: v.audios,
+                        timeStamps: v.timeStamps,
+                        extraData: v.extraData,
+                      ),
+                    )
+                    .toList();
+                emittedVideos
+                  ..clear()
+                  ..addAll(updated);
+                controller.add(updated);
+              }
+            }
+            return;
+          }
+
+          final parsed = Video.fromCs(data);
+          final video = Video(
+            parsed.title,
+            parsed.url,
+            parsed.quality,
+            headers: parsed.headers,
+            subtitles: mergeSubs(parsed.subtitles),
+            audios: parsed.audios,
+            timeStamps: parsed.timeStamps,
+            extraData: parsed.extraData,
+          );
+          emittedVideos.add(video);
           if (!controller.isClosed) {
             controller.add([video]);
           }
@@ -183,6 +297,8 @@ class CloudStreamSourceMethods<T extends Source>
     try {
       final result = await const MethodChannel('cloudstreamExtensionBridge').invokeMethod<bool>('openSettings', {
         'pluginName': source.name ?? source.id ?? '',
+        if (source.sourcePlugin != null && source.sourcePlugin!.isNotEmpty)
+          'sourcePlugin': source.sourcePlugin,
       });
       return result ?? false;
     } catch (e) {

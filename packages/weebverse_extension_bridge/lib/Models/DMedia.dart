@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'DEpisode.dart';
 
 class DMedia {
@@ -12,6 +10,10 @@ class DMedia {
   List<String>? genre;
   List<DEpisode>? episodes;
   String? memo;
+  String? tvType;
+  int? year;
+  bool? isMovie;
+  List<dynamic>? seasonNames;
 
   DMedia({
     this.title,
@@ -23,6 +25,10 @@ class DMedia {
     this.genre,
     this.episodes,
     this.memo,
+    this.tvType,
+    this.year,
+    this.isMovie,
+    this.seasonNames,
   });
 
   static String? _sanitizeCover(dynamic raw) {
@@ -69,28 +75,6 @@ class DMedia {
         if (e == null) continue;
         try {
           final epJson = Map<String, dynamic>.from(e as Map);
-          if (mediaTitle != null && mediaTitle.isNotEmpty) {
-            final urlData =
-                (epJson['dataUrl'] ?? epJson['url'] ?? epJson['data'])
-                    ?.toString();
-            if (urlData != null && urlData.trim().startsWith('{')) {
-              try {
-                final decoded = jsonDecode(urlData);
-                if (decoded is Map<String, dynamic> &&
-                    !decoded.containsKey('title')) {
-                  decoded['title'] = mediaTitle;
-                  final injected = jsonEncode(decoded);
-                  epJson['url'] = injected;
-                  if (epJson.containsKey('dataUrl')) {
-                    epJson['dataUrl'] = injected;
-                  }
-                  if (epJson.containsKey('data')) {
-                    epJson['data'] = injected;
-                  }
-                }
-              } catch (_) {}
-            }
-          }
           parsedEpisodes.add(DEpisode.fromCs(epJson));
         } catch (_) {}
       }
@@ -98,10 +82,46 @@ class DMedia {
 
     var finalEpisodes = parsedEpisodes;
     if (finalEpisodes.length > 1) {
-      final firstNum = double.tryParse(finalEpisodes.first.episodeNumber) ?? 0;
-      final lastNum = double.tryParse(finalEpisodes.last.episodeNumber) ?? 0;
-      if (firstNum > lastNum) {
-        finalEpisodes = finalEpisodes.reversed.toList();
+      final hasDistinctSeasons = finalEpisodes
+              .map((e) => (e.season ?? '').trim())
+              .where((s) => s.isNotEmpty)
+              .toSet()
+              .length >
+          1;
+      if (!hasDistinctSeasons) {
+        final firstNum = double.tryParse(finalEpisodes.first.episodeNumber) ?? 0;
+        final lastNum = double.tryParse(finalEpisodes.last.episodeNumber) ?? 0;
+        if (firstNum > lastNum) {
+          finalEpisodes = finalEpisodes.reversed.toList();
+        }
+      } else {
+        // Order per season independently so S2E10..S2E1 or [S2, S1] stays clean.
+        final bySeason = <String, List<DEpisode>>{};
+        for (final ep in finalEpisodes) {
+          final key = (ep.season ?? '').trim();
+          bySeason.putIfAbsent(key, () => []).add(ep);
+        }
+        final orderedKeys = bySeason.keys.toList();
+        final numericKeys = orderedKeys
+            .where((k) => int.tryParse(k) != null)
+            .toList();
+        if (numericKeys.length == orderedKeys.length &&
+            numericKeys.length > 1) {
+          orderedKeys.sort((a, b) => int.parse(a).compareTo(int.parse(b)));
+        }
+        final rebuilt = <DEpisode>[];
+        for (final key in orderedKeys) {
+          var group = bySeason[key]!;
+          if (group.length > 1) {
+            final firstNum = double.tryParse(group.first.episodeNumber) ?? 0;
+            final lastNum = double.tryParse(group.last.episodeNumber) ?? 0;
+            if (firstNum > lastNum) {
+              group = group.reversed.toList();
+            }
+          }
+          rebuilt.addAll(group);
+        }
+        finalEpisodes = rebuilt;
       }
     }
 
@@ -110,6 +130,11 @@ class DMedia {
         json['thumbnailUrl'] ??
         json['posterUrl'] ??
         json['poster'];
+
+    final rawYear = json['year'];
+    final parsedYear = rawYear is num
+        ? rawYear.toInt()
+        : int.tryParse(rawYear?.toString() ?? '');
 
     return DMedia(
       title: mediaTitle,
@@ -122,6 +147,10 @@ class DMedia {
           ? List<String>.from((json['genre'] as List).map((e) => e.toString()))
           : const [],
       episodes: finalEpisodes,
+      tvType: json['tvType']?.toString(),
+      year: parsedYear,
+      isMovie: json['isMovie'] as bool?,
+      seasonNames: json['seasonNames'] as List<dynamic>?,
     );
   }
 
@@ -165,5 +194,9 @@ class DMedia {
     'genre': genre,
     'episodes': episodes?.map((e) => e.toJson()).toList(),
     'memo': memo,
+    if (tvType != null) 'tvType': tvType,
+    if (year != null) 'year': year,
+    if (isMovie != null) 'isMovie': isMovie,
+    if (seasonNames != null) 'seasonNames': seasonNames,
   };
 }

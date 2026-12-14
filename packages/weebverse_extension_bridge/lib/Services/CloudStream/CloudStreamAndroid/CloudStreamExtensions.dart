@@ -37,6 +37,9 @@ class CloudStreamExtensions extends Extension {
   bool get supportsManga => false;
 
   @override
+  bool get supportsMovie => true;
+
+  @override
   (Type, SourceMethods Function(Source)) get sourceMethodFactories => (
     CSource,
     (source) => CloudStreamSourceMethods(
@@ -53,9 +56,12 @@ class CloudStreamExtensions extends Extension {
 
   BridgeContext get _context => WeebVerseExtensionBridge.context;
 
-  Future<Directory> _getPluginDirectory() async {
+  Future<Directory> _getPluginDirectory([ItemType type = ItemType.anime]) async {
     final appDir = await getApplicationDocumentsDirectory();
-    final dir = Directory(path.join(appDir.path, 'cloudstream_plugins'));
+    final subPath = type == ItemType.movie
+        ? path.join('cloudstream_plugins', 'movie')
+        : 'cloudstream_plugins';
+    final dir = Directory(path.join(appDir.path, subPath));
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
@@ -98,30 +104,36 @@ class CloudStreamExtensions extends Extension {
   }
 
   Future<void> loadPersistedPlugins() async {
-    try {
-      final dir = await _getPluginDirectory();
-      if (await dir.exists()) {
-        final allFiles = dir.listSync().whereType<File>();
-        for (final file in allFiles) {
-          if (file.path.contains('.old_') || file.path.endsWith('.tmp')) {
-            try {
-              await file.delete();
-            } catch (_) {}
+    for (final dirType in const [ItemType.anime, ItemType.movie]) {
+      try {
+        final dir = await _getPluginDirectory(dirType);
+        if (await dir.exists()) {
+          final allFiles = dir.listSync().whereType<File>();
+          for (final file in allFiles) {
+            if (file.path.contains('.old_') || file.path.endsWith('.tmp')) {
+              try {
+                await file.delete();
+              } catch (_) {}
+            }
           }
-        }
 
-        final files = allFiles.where((f) => f.path.endsWith('.cs3'));
-        for (final file in files) {
-          try {
-            await platform.invokeMethod('loadPlugin', {'path': file.path});
-            Logger.log("Loaded persisted CloudStream plugin: ${file.path}");
-          } catch (e) {
-            Logger.log("Failed to load persisted CloudStream plugin ${file.path}: $e");
+          final files = allFiles.where((f) => f.path.endsWith('.cs3'));
+          for (final file in files) {
+            try {
+              await platform.invokeMethod('loadPlugin', {'path': file.path});
+              Logger.log(
+                "Loaded persisted CloudStream (${dirType.name}) plugin: ${file.path}",
+              );
+            } catch (e) {
+              Logger.log(
+                "Failed to load persisted CloudStream plugin ${file.path}: $e",
+              );
+            }
           }
         }
+      } catch (e) {
+        Logger.log("Error loading persisted CloudStream (${dirType.name}) plugins: $e");
       }
-    } catch (e) {
-      Logger.log("Error loading persisted CloudStream plugins: $e");
     }
   }
 
@@ -184,9 +196,65 @@ class CloudStreamExtensions extends Extension {
     );
   }
 
+  static String _metaPrefix(ItemType type) =>
+      type == ItemType.movie ? 'cs_meta_movie_' : 'cs_meta_';
+
+  String? _readBucketMeta(ItemType type, String fileBase, String internalName) {
+    final prefix = _metaPrefix(type);
+    final normFile = _normalizeMetaKey(fileBase);
+    final normInternal = _normalizeMetaKey(internalName);
+
+    String? metaStr;
+    if (normFile.isNotEmpty) {
+      metaStr = getVal<String>('${prefix}file_$normFile');
+    }
+    if ((metaStr == null || metaStr.isEmpty) && normInternal.isNotEmpty) {
+      metaStr = getVal<String>('$prefix$normInternal');
+    }
+    if ((metaStr == null || metaStr.isEmpty) && internalName.isNotEmpty) {
+      metaStr = getVal<String>('$prefix${internalName.toLowerCase()}');
+    }
+    if ((metaStr == null || metaStr.isEmpty) && internalName.isNotEmpty) {
+      metaStr = getVal<String>('$prefix$internalName');
+    }
+    return metaStr;
+  }
+
+  void _writeBucketMeta(
+    ItemType type,
+    String fileBase,
+    String rawKeyName,
+    String encodedMeta,
+  ) {
+    final prefix = _metaPrefix(type);
+    setVal('${prefix}file_${_normalizeMetaKey(fileBase)}', encodedMeta);
+    setVal('$prefix${_normalizeMetaKey(rawKeyName)}', encodedMeta);
+    setVal('$prefix${rawKeyName.toLowerCase()}', encodedMeta);
+    setVal('$prefix$rawKeyName', encodedMeta);
+  }
+
+  void _clearBucketMeta(ItemType type, String rawKeyName) {
+    final prefix = _metaPrefix(type);
+    final safeNorm = _normalizeMetaKey(_safeFileBaseName(rawKeyName));
+    setVal('${prefix}file_$safeNorm', '');
+    setVal('$prefix${_normalizeMetaKey(rawKeyName)}', '');
+    setVal('$prefix${rawKeyName.toLowerCase()}', '');
+    setVal('$prefix$rawKeyName', '');
+  }
+
   @override
   Future<void> fetchInstalledAnimeExtensions() async {
     await super.fetchInstalledAnimeExtensions();
+    await _fetchInstalledForType(ItemType.anime);
+  }
+
+  @override
+  Future<void> fetchInstalledMovieExtensions() async {
+    await super.fetchInstalledMovieExtensions();
+    await _fetchInstalledForType(ItemType.movie);
+  }
+
+  Future<void> _fetchInstalledForType(ItemType type) async {
     try {
       final dynamic result = await platform.invokeMethod('getRegisteredProviders');
       if (result == null) return;
@@ -201,28 +269,27 @@ class CloudStreamExtensions extends Extension {
         return;
       }
 
+      final movieDir = await _getPluginDirectory(ItemType.movie);
+      final normalizedMoviePrefix =
+          '${path.normalize(movieDir.path)}${path.separator}';
+
       final List<Source> sources = [];
       for (final e in rawList) {
         final map = Map<String, dynamic>.from(e as Map);
-        final internalName = (map['internalName'] ?? map['name'] ?? '').toString();
         final pluginPath = (map['plugin'] ?? '').toString();
+        final normalizedPlugin = path.normalize(pluginPath);
+        final isMoviePlugin = pluginPath.isNotEmpty &&
+            (normalizedPlugin == path.normalize(movieDir.path) ||
+                normalizedPlugin.startsWith(normalizedMoviePrefix));
+        if (type == ItemType.movie && !isMoviePlugin) continue;
+        if (type == ItemType.anime && isMoviePlugin) continue;
+
+        final internalName = (map['internalName'] ?? map['name'] ?? '').toString();
         final fileBase = pluginPath.isNotEmpty
             ? path.basenameWithoutExtension(pluginPath)
             : '';
 
-        String? metaStr;
-        if (fileBase.isNotEmpty) {
-          metaStr = getVal<String>('cs_meta_file_${_normalizeMetaKey(fileBase)}');
-        }
-        if (metaStr == null || metaStr.isEmpty) {
-          metaStr = getVal<String>('cs_meta_${_normalizeMetaKey(internalName)}');
-        }
-        if (metaStr == null || metaStr.isEmpty) {
-          metaStr = getVal<String>('cs_meta_${internalName.toLowerCase()}');
-        }
-        if (metaStr == null || metaStr.isEmpty) {
-          metaStr = getVal<String>('cs_meta_$internalName');
-        }
+        final metaStr = _readBucketMeta(type, fileBase, internalName);
 
         Map<String, dynamic>? meta;
         if (metaStr != null && metaStr.isNotEmpty) {
@@ -239,6 +306,13 @@ class CloudStreamExtensions extends Extension {
             map['language']?.toString() ??
             map['lang']?.toString();
 
+        final supportedTypes = (map['supportedTypes'] as List?)
+                ?.map((t) => t.toString().toUpperCase())
+                .toList() ??
+            (meta?['tvTypes'] as List?)
+                ?.map((t) => t.toString().toUpperCase())
+                .toList();
+
         sources.add(CSource(
           id: (map['name'] ?? map['id'] ?? resolvedInternal).toString().toLowerCase(),
           name: map['name'] ?? resolvedInternal,
@@ -247,23 +321,28 @@ class CloudStreamExtensions extends Extension {
           iconUrl: meta?['iconUrl'] ?? map['iconUrl'] ?? '',
           version: meta?['version'] ?? map['version']?.toString() ?? '1.0.0',
           versionLast: meta?['versionLast'] ?? map['versionLast']?.toString() ?? '1.0.0',
-          itemType: ItemType.anime,
+          itemType: type,
           internalName: resolvedInternal,
           pluginUrl: meta?['pluginUrl'] ?? map['plugin'] ?? '',
           repo: meta?['repo'] ?? map['repo'] ?? '',
           hasUpdate: false,
           hasSettings: map['hasSettings'] == true,
+          supportsPopular: true,
+          supportsLatest: true,
+          tvTypes: supportedTypes,
+          sourcePlugin: pluginPath,
           managerId: 'cloudstream',
         ));
       }
 
-      anime.installed.value = sources;
-      if (anime.rawAvailable.value.isNotEmpty) {
-        anime.available.value = _filterAvailable(anime.rawAvailable.value, sources);
-        detectUpdates(anime.rawAvailable.value, ItemType.anime);
+      state(type).installed.value = sources;
+      final raw = state(type).rawAvailable.value;
+      if (raw.isNotEmpty) {
+        state(type).available.value = _filterAvailable(raw, sources);
+        detectUpdates(raw, type);
       }
     } catch (e) {
-      Logger.log("Error fetching installed CloudStream extensions: $e");
+      Logger.log("Error fetching installed CloudStream (${type.name}) extensions: $e");
     }
   }
 
@@ -274,6 +353,16 @@ class CloudStreamExtensions extends Extension {
     anime.available.value = _filterAvailable(
       anime.rawAvailable.value.isNotEmpty ? anime.rawAvailable.value : allAvailable,
       anime.installed.value,
+    );
+  }
+
+  @override
+  Future<void> fetchMovieExtensions() async {
+    await super.fetchMovieExtensions();
+    final allAvailable = await fetchExtensions(ItemType.movie);
+    movie.available.value = _filterAvailable(
+      movie.rawAvailable.value.isNotEmpty ? movie.rawAvailable.value : allAvailable,
+      movie.installed.value,
     );
   }
 
@@ -418,7 +507,7 @@ class CloudStreamExtensions extends Extension {
     }
 
     final normalizedUrl = normalizeCloudStreamUrl(s.pluginUrl!);
-    final dir = await _getPluginDirectory();
+    final dir = await _getPluginDirectory(type);
     final filename = "${_safeFileBaseName(s.internalName ?? s.name ?? s.id ?? 'extension')}.cs3";
     final file = File(path.join(dir.path, filename));
     final tempFile = File(path.join(dir.path, "$filename.tmp"));
@@ -525,17 +614,18 @@ class CloudStreamExtensions extends Extension {
           'repoId': s.id,
           'repoInternalName': s.internalName ?? s.name,
           'repoName': s.name,
+          if (s.tvTypes != null) 'tvTypes': s.tvTypes,
         };
         final encodedMeta = jsonEncode(metaToSave);
         final rawKeyName = s.internalName ?? s.name ?? '';
-        final fileBaseKey =
-            _normalizeMetaKey(path.basenameWithoutExtension(file.path));
-        setVal('cs_meta_file_$fileBaseKey', encodedMeta);
-        setVal('cs_meta_${_normalizeMetaKey(rawKeyName)}', encodedMeta);
-        setVal('cs_meta_${rawKeyName.toLowerCase()}', encodedMeta);
-        setVal('cs_meta_$rawKeyName', encodedMeta);
+        final fileBaseKey = path.basenameWithoutExtension(file.path);
+        _writeBucketMeta(type, fileBaseKey, rawKeyName, encodedMeta);
 
-        await fetchInstalledAnimeExtensions();
+        if (type == ItemType.movie) {
+          await fetchInstalledMovieExtensions();
+        } else {
+          await fetchInstalledAnimeExtensions();
+        }
 
         final raw = state(type).rawAvailable.value;
         if (raw.isNotEmpty) {
@@ -589,7 +679,7 @@ class CloudStreamExtensions extends Extension {
     final type = source.itemType ?? ItemType.anime;
 
     try {
-      final dir = await _getPluginDirectory();
+      final dir = await _getPluginDirectory(type);
       final rawName = s.internalName ?? s.name ?? s.id ?? '';
       final expectedNames = <String>{
         _safeFileBaseName(rawName).toLowerCase(),
@@ -623,13 +713,14 @@ class CloudStreamExtensions extends Extension {
 
       final rawKeyName = s.internalName ?? s.name ?? '';
       try {
-        setVal('cs_meta_file_${_normalizeMetaKey(_safeFileBaseName(rawKeyName))}', '');
-        setVal('cs_meta_${_normalizeMetaKey(rawKeyName)}', '');
-        setVal('cs_meta_${rawKeyName.toLowerCase()}', '');
-        setVal('cs_meta_$rawKeyName', '');
+        _clearBucketMeta(type, rawKeyName);
       } catch (_) {}
 
-      await fetchInstalledAnimeExtensions();
+      if (type == ItemType.movie) {
+        await fetchInstalledMovieExtensions();
+      } else {
+        await fetchInstalledAnimeExtensions();
+      }
 
       final raw = state(type).rawAvailable.value;
       state(type).available.value = _filterAvailable(
@@ -651,6 +742,11 @@ class CloudStreamExtensions extends Extension {
 
   @override
   Future<void> handleSchemes(Uri uri) async {
+    await handleSchemeForType(uri, ItemType.anime);
+  }
+
+  @override
+  Future<void> handleSchemeForType(Uri uri, ItemType type) async {
     final urlWithoutScheme = uri.toString().replaceFirst(
       'cloudstreamrepo://',
       '',
@@ -658,7 +754,7 @@ class CloudStreamExtensions extends Extension {
 
     await addRepo(
       normalizeCloudStreamUrl(urlWithoutScheme),
-      ItemType.anime,
+      type,
     ).drain<void>();
   }
 
@@ -764,7 +860,7 @@ class CloudStreamExtensions extends Extension {
   static List<Source> parseExtensions(
     (String body, String repoUrl, ItemType itemType) args,
   ) {
-    final (body, repoUrl, _) = args;
+    final (body, repoUrl, itemType) = args;
 
     final decoded = jsonDecode(body);
     if (decoded is! List) return const [];
@@ -803,7 +899,8 @@ class CloudStreamExtensions extends Extension {
         isNsfw: isNsfw,
         version: json['version']?.toString(),
         versionLast: json['version']?.toString(),
-        itemType: ItemType.anime,
+        itemType: itemType,
+        tvTypes: tvTypes,
         repo: repoUrl,
         internalName: internal,
         pluginUrl: rawPluginUrl,

@@ -30,7 +30,7 @@ void main() {
       });
       expect(ep1.episodeNumber, '1');
       expect(ep1.season, '2');
-      expect(ep1.scanlator, 'Season 2');
+      expect(ep1.scanlator, isNull);
 
       final epHalf = DEpisode.fromCs({
         'name': 'Episode 12.5',
@@ -44,7 +44,7 @@ void main() {
       expect(epHalf.url, 'https://example.com/12-5');
     });
 
-    test('DMedia.fromCs injects title into dataUrl JSON payloads', () {
+    test('DMedia.fromCs preserves dataUrl JSON payloads intact', () {
       final media = DMedia.fromCs({
         'title': 'Sample Show',
         'url': 'https://example.com/show',
@@ -59,7 +59,7 @@ void main() {
       final decoded =
           jsonDecode(media.episodes!.single.url!) as Map<String, dynamic>;
       expect(decoded['id'], 'ep1');
-      expect(decoded['title'], 'Sample Show');
+      expect(decoded.containsKey('title'), isFalse);
     });
 
     test('Video.fromCs deduplicates headers case-insensitively and preserves referer', () {

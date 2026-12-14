@@ -106,6 +106,9 @@ class ExtensionManager extends GetxController {
           ? 'aniyomi'
           : (hasBundledAniyomi ? 'aniyomi_desktop' : 'mangayomi'),
       ItemType.novel => 'lnreader',
+      ItemType.movie => Platform.isAndroid
+          ? 'cloudstream'
+          : 'cloudstream_desktop',
     };
 
     final preferred = _findById(preferredId);

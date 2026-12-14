@@ -83,7 +83,7 @@ class InfoPageState extends State<InfoPage> {
           child: Column(
             spacing: 24,
             children: [
-              if (widget.mediaData.anime != null)
+              if (widget.mediaData.anime != null && !widget.mediaData.simkl)
                 WatchOrderWidget(media: widget.mediaData),
               if (widget.mediaData.relations?.isNotEmpty ?? false)
                 MediaSection(
@@ -107,7 +107,8 @@ class InfoPageState extends State<InfoPage> {
                   title: getString.staff,
                   list: widget.mediaData.staff,
                 ),
-              ReviewsWidget(mediaData: widget.mediaData),
+              if (!widget.mediaData.simkl)
+                ReviewsWidget(mediaData: widget.mediaData),
               if (widget.mediaData.recommendations?.isNotEmpty ?? false) ...[
                 MediaSection(
                   context: context,
@@ -136,6 +137,18 @@ class InfoPageState extends State<InfoPage> {
     );
   }
 
+  String? _formatSimklScore(double? score, int? votes) {
+    if (score == null || score <= 0) return null;
+    final base = '${score.toStringAsFixed(1)} / 10';
+    if (votes != null && votes > 0) {
+      final compact = votes >= 1000
+          ? '${(votes / 1000).toStringAsFixed(1)}k'
+          : '$votes';
+      return '$base ($compact votes)';
+    }
+    return base;
+  }
+
   List<Widget> _buildInfoSections() {
     var mediaData = widget.mediaData;
     bool isAnime = mediaData.anime != null;
@@ -148,7 +161,43 @@ class InfoPageState extends State<InfoPage> {
         : (mediaData.manga?.totalChapters ?? "~").toString();
 
     return [
-      if (mediaData.mal) ...[
+      if (mediaData.simkl) ...[
+        _buildInfoRow(
+          title: 'Simkl Score',
+          value: _formatSimklScore(mediaData.simklScore, mediaData.simklVotes) ??
+              ((mediaData.meanScore != null && mediaData.meanScore! > 0)
+                  ? '${(mediaData.meanScore! / 10).toStringAsFixed(1)} / 10'
+                  : 'N/A'),
+        ),
+        _buildInfoRow(
+          title: 'IMDb Score',
+          value: _formatSimklScore(mediaData.imdbScore, mediaData.imdbVotes),
+        ),
+        if (mediaData.malScore != null && mediaData.malScore! > 0)
+          _buildInfoRow(
+            title: 'MAL Score',
+            value: '${mediaData.malScore!.toStringAsFixed(1)} / 10',
+          ),
+        _buildInfoRow(
+          title: 'Certification',
+          value: mediaData.certification,
+        ),
+        if (!mediaData.isSimklMovie &&
+            mediaData.totalSeasons != null &&
+            mediaData.totalSeasons! > 0)
+          _buildInfoRow(
+            title: 'Total Seasons',
+            value: mediaData.totalSeasons.toString(),
+          ),
+        _buildInfoRow(
+          title: 'Network',
+          value: mediaData.network,
+        ),
+        _buildInfoRow(
+          title: 'Director',
+          value: mediaData.director,
+        ),
+      ] else if (mediaData.mal) ...[
         _buildInfoRow(
           title: 'MAL Score',
           value: (mediaData.malScore != null && mediaData.malScore! > 0)
@@ -171,14 +220,17 @@ class InfoPageState extends State<InfoPage> {
         title: getString.status,
         value: mediaData.status?.toString(),
       ),
-      _buildInfoRow(
-        title:
-            "${getString.total} ${isAnime ? getString.totalEpisodes : getString.totalChapters}",
-        value: infoTotal,
-      ),
+      if (!mediaData.isSimklMovie)
+        _buildInfoRow(
+          title:
+              "${getString.total} ${isAnime ? getString.totalEpisodes : getString.totalChapters}",
+          value: infoTotal,
+        ),
       _buildInfoRow(
         title: getString.averageDuration,
-        value: _formatEpisodeDuration(mediaData.anime?.episodeDuration),
+        value: _formatEpisodeDuration(
+          mediaData.anime?.episodeDuration ?? mediaData.runtimeMinutes,
+        ),
       ),
       _buildInfoRow(
         title: getString.format,

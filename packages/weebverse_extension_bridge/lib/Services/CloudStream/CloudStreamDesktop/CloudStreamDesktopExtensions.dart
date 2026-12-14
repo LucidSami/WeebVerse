@@ -40,6 +40,9 @@ class CloudStreamDesktopExtensions extends Extension {
   bool get supportsNovel => false;
 
   @override
+  bool get supportsMovie => true;
+
+  @override
   (Type, SourceMethods Function(Source)) get sourceMethodFactories => (
     CdSource,
     (source) =>
@@ -85,26 +88,49 @@ class CloudStreamDesktopExtensions extends Extension {
     return true;
   }
 
+  String _dirSubPath(ItemType type) => type == ItemType.movie
+      ? 'bridge/cloudStream/extensions/Movie'
+      : 'bridge/cloudStream/extensions/Anime';
+
   @override
   Future<void> fetchInstalledAnimeExtensions() async {
     await super.fetchInstalledAnimeExtensions();
+    await _fetchInstalledForType(ItemType.anime);
+  }
+
+  @override
+  Future<void> fetchInstalledMovieExtensions() async {
+    await super.fetchInstalledMovieExtensions();
+    await _fetchInstalledForType(ItemType.movie);
+  }
+
+  Future<void> _fetchInstalledForType(ItemType type) async {
     try {
       final dir = await WeebVerseExtensionBridge.context.getDirectory(
-        subPath: 'bridge/cloudStream/extensions/Anime',
+        subPath: _dirSubPath(type),
         useSystemPath: false,
         useCustomPath: true,
       );
+      final method = type == ItemType.movie
+          ? "getInstalledMovieExtensions"
+          : "getInstalledAnimeExtensions";
       final result = await jni.call<List<Map<String, dynamic>>>(
-        "getInstalledAnimeExtensions",
+        method,
         {"path": dir!.path},
       );
 
-      anime.installed.value = result
-          .map((e) => CdSource.fromJson(e))
+      state(type).installed.value = result
+          .map((e) {
+            final map = Map<String, dynamic>.from(e);
+            map['itemType'] = type.index;
+            return CdSource.fromJson(map);
+          })
           .toList(growable: false);
-      reconcileInstalledWithAvailable(ItemType.anime);
+      reconcileInstalledWithAvailable(type);
     } catch (e) {
-      Logger.log("Error fetching installed CloudStream Desktop extensions: $e");
+      Logger.log(
+        "Error fetching installed CloudStream Desktop (${type.name}) extensions: $e",
+      );
     }
   }
 
@@ -112,6 +138,12 @@ class CloudStreamDesktopExtensions extends Extension {
   Future<void> fetchAnimeExtensions() async {
     await super.fetchAnimeExtensions();
     anime.available.value = await fetchExtensions(ItemType.anime);
+  }
+
+  @override
+  Future<void> fetchMovieExtensions() async {
+    await super.fetchMovieExtensions();
+    movie.available.value = await fetchExtensions(ItemType.movie);
   }
 
   @override
@@ -274,7 +306,7 @@ class CloudStreamDesktopExtensions extends Extension {
     }
 
     final dir = await WeebVerseExtensionBridge.context.getDirectory(
-      subPath: 'bridge/cloudStream/extensions/Anime',
+      subPath: _dirSubPath(type),
       useSystemPath: false,
       useCustomPath: true,
     );
@@ -331,6 +363,9 @@ class CloudStreamDesktopExtensions extends Extension {
       case ItemType.anime:
         await fetchInstalledAnimeExtensions();
         break;
+      case ItemType.movie:
+        await fetchInstalledMovieExtensions();
+        break;
 
       default:
         throw Exception('Unsupported item type: ${source.itemType}');
@@ -351,7 +386,7 @@ class CloudStreamDesktopExtensions extends Extension {
     final type = source.itemType!;
 
     final dir = await WeebVerseExtensionBridge.context.getDirectory(
-      subPath: 'bridge/cloudStream/extensions/Anime',
+      subPath: _dirSubPath(type),
       useSystemPath: false,
       useCustomPath: true,
     );
@@ -388,6 +423,9 @@ class CloudStreamDesktopExtensions extends Extension {
       case ItemType.anime:
         await fetchInstalledAnimeExtensions();
         break;
+      case ItemType.movie:
+        await fetchInstalledMovieExtensions();
+        break;
       default:
         throw Exception("Unsupported item type: $type");
     }
@@ -410,16 +448,22 @@ class CloudStreamDesktopExtensions extends Extension {
 
   @override
   Future<void> handleSchemes(Uri uri) async {
+    await handleSchemeForType(uri, ItemType.anime);
+  }
+
+  @override
+  Future<void> handleSchemeForType(Uri uri, ItemType type) async {
     final urlWithoutScheme = uri.toString().replaceFirst(
       'cloudstreamrepo://',
       '',
     );
 
     await addRepo(
-      urlWithoutScheme.startsWith('http')
-          ? urlWithoutScheme
-          : 'https://$urlWithoutScheme',
-      ItemType.anime,
+      Extension.normalizeRepoUrl(
+        urlWithoutScheme,
+        allowCuttlyShortcode: true,
+      ),
+      type,
     ).drain<void>();
   }
 
@@ -520,7 +564,7 @@ class CloudStreamDesktopExtensions extends Extension {
   static List<Source> _parseExtensions(
     (String body, String repoUrl, ItemType itemType) args,
   ) {
-    final (body, repoUrl, _) = args;
+    final (body, repoUrl, itemType) = args;
 
     final decoded = jsonDecode(body);
     if (decoded is! List) return const [];
@@ -557,7 +601,8 @@ class CloudStreamDesktopExtensions extends Extension {
         isNsfw: isNsfw,
         version: json['version']?.toString(),
         versionLast: json['version']?.toString(),
-        itemType: ItemType.anime,
+        itemType: itemType,
+        tvTypes: tvTypes,
         repo: repoUrl,
         internalName: internal,
         pluginUrl: rawPluginUrl,

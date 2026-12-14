@@ -10,6 +10,12 @@ interface ExtensionApi {
 
     suspend fun getInstalledNovelExtensions(path: String?): String = ""
 
+    suspend fun getInstalledMovieExtensions(path: String?): String = ""
+
+    suspend fun getLoadUrl(
+        sourceId: String, syncName: String, id: String
+    ): String = ""
+
     suspend fun getPopular(
         sourceId: String, isAnime: Boolean, page: Int
     ): String = ""

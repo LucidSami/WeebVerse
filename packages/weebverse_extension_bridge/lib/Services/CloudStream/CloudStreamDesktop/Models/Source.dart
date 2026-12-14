@@ -16,11 +16,16 @@ class CdSource extends Source {
     super.itemType,
     super.repo,
     super.hasUpdate,
+    super.supportsLatest,
+    super.supportsPopular,
+    super.tvTypes,
+    super.sourcePlugin,
     this.internalName,
     this.pluginUrl,
   });
 
   factory CdSource.fromJson(Map<String, dynamic> json) {
+    final parsedBase = Source.fromJson(json);
     return CdSource(
       id:
           json['id']?.toString().toLowerCase() ??
@@ -35,7 +40,11 @@ class CdSource extends Source {
       versionLast: json['versionLast'] ?? "1.0.0",
       repo: json['repo'],
       hasUpdate: json['hasUpdate'] ?? false,
-      itemType: ItemType.anime,
+      itemType: json['itemType'] != null ? parsedBase.itemType : ItemType.anime,
+      supportsLatest: json['supportsLatest'] ?? json['hasMainPage'] ?? false,
+      supportsPopular: json['supportsPopular'] ?? json['hasMainPage'] ?? false,
+      tvTypes: parsedBase.tvTypes,
+      sourcePlugin: parsedBase.sourcePlugin,
       internalName: json['internalName'] ?? json['name'],
       pluginUrl: json['pluginUrl'] ?? json['plugin'] ?? json['url'],
     );

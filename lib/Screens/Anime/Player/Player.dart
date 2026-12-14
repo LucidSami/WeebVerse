@@ -30,6 +30,7 @@ import 'Platform/MediaKitPlayer.dart';
 import 'PlayerController.dart';
 import 'SubtitleTextFormatter.dart';
 import 'Widgets/Indicator.dart';
+import '../../../Api/Simkl/Simkl.dart';
 import '../../../Services/MediaService.dart';
 import '../../../Services/TrackSyncManager.dart';
 
@@ -125,11 +126,12 @@ class MediaPlayerState extends State<MediaPlayer>
       widget.media,
       context.currentService(listen: false),
     ).getName;
+    final epKey = widget.media.episodeProgressKey(widget.currentEpisode);
     var currentProgress = loadCustomData<int>(
-      "${widget.media.id}-${widget.currentEpisode.episodeNumber}-$sourceName-current",
+      "${widget.media.id}-$epKey-$sourceName-current",
     );
     final maxProgress = loadCustomData<int>(
-      "${widget.media.id}-${widget.currentEpisode.episodeNumber}-$sourceName-max",
+      "${widget.media.id}-$epKey-$sourceName-max",
     );
 
     final completed =
@@ -290,6 +292,17 @@ class MediaPlayerState extends State<MediaPlayer>
     if (!episodeEnd && !force) return;
 
     _progressUpdated = true;
+    if (widget.media.simkl) {
+      final saveProgress =
+          loadCustomData<bool>("${widget.media.id}-simkl-saveProgress") ??
+          loadCustomData<bool>("${widget.media.id}-saveProgress") ??
+          true;
+      if (saveProgress && Simkl.token.value.isNotEmpty) {
+        final key = widget.media.episodeProgressKey(widget.currentEpisode);
+        unawaited(Simkl.mutations?.setProgress(widget.media, key));
+      }
+      return;
+    }
     TrackSyncManager.instance.syncProgress(
       media: widget.media,
       episodeOrChapterNumber: widget.currentEpisode.episodeNumber,

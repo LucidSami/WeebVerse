@@ -18,6 +18,10 @@ class CSource extends Source {
     super.repo,
     super.hasUpdate,
     super.managerId,
+    super.supportsLatest,
+    super.supportsPopular,
+    super.tvTypes,
+    super.sourcePlugin,
     this.internalName,
     this.pluginUrl,
     this.hasSettings = false,
@@ -27,6 +31,7 @@ class CSource extends Source {
     final language = json['language'] as String? ?? json['lang'] as String?;
     final rawVersion = json['version']?.toString() ?? json['versionLast']?.toString();
     final versionStr = (rawVersion != null && rawVersion.isNotEmpty) ? rawVersion : "1.0.0";
+    final parsedBase = Source.fromJson(json);
 
     return CSource(
       id:
@@ -42,7 +47,11 @@ class CSource extends Source {
       versionLast: json['versionLast']?.toString() ?? versionStr,
       repo: json['repo'],
       hasUpdate: json['hasUpdate'] ?? false,
-      itemType: ItemType.anime,
+      itemType: json['itemType'] != null ? parsedBase.itemType : ItemType.anime,
+      supportsLatest: json['supportsLatest'] ?? json['hasMainPage'] ?? false,
+      supportsPopular: json['supportsPopular'] ?? json['hasMainPage'] ?? false,
+      tvTypes: parsedBase.tvTypes,
+      sourcePlugin: parsedBase.sourcePlugin,
       internalName: json['internalName'] ?? json['name'],
       pluginUrl: json['pluginUrl'] ?? json['plugin'] ?? json['url'],
       hasSettings: json['hasSettings'] ?? false,

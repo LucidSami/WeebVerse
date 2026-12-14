@@ -259,8 +259,20 @@ class ExoVideoPlayer extends BaseVideoPlayer {
         double.tryParse((settings as PlayerSettings).speed.replaceAll('x', '')) ??
         1.0;
 
+    final lowerUrl = resolvedUrl.toLowerCase();
+    final extraType = video.extraData?['type'];
+    String? mimeType;
+    if (video.extraData?['isM3u8'] == true ||
+        extraType == 1 ||
+        lowerUrl.contains('.m3u8')) {
+      mimeType = 'application/x-mpegURL';
+    } else if (extraType == 2 || lowerUrl.contains('.mpd')) {
+      mimeType = 'application/dash+xml';
+    }
+
     await channel.invokeMethod('open', {
       'url': resolvedUrl,
+      'mimeType': ?mimeType,
       'headers': video.headers ?? const <String, String>{},
       'startMs': duration.inMilliseconds,
       'speed': initialSpeed,

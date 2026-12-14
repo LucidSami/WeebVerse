@@ -10,9 +10,12 @@ import 'package:get/get_instance/src/extension_instance.dart';
 import 'package:get/get_rx/src/rx_types/rx_types.dart';
 import 'package:get/get_state_manager/src/rx_flutter/rx_obx_widget.dart';
 import 'package:get/get_utils/src/extensions/string_extensions.dart';
+import 'package:provider/provider.dart';
 
+import '../../Api/Simkl/SimklService.dart';
 import '../../Functions/Extensions/ContextExtensions.dart';
 import '../../Functions/Function.dart';
+import '../../Services/ServiceSwitcher.dart';
 import '../../Theme/LanguageSwitcher.dart';
 import '../../Widgets/CustomBottomDialog.dart';
 import '../../Widgets/LoadSvg.dart';
@@ -37,18 +40,49 @@ class ExtensionScreenState extends State<ExtensionScreen>
 
   final _textEditingController = TextEditingController();
 
+  List<ItemType> _tabOrder = const [
+    ItemType.anime,
+    ItemType.manga,
+    ItemType.novel,
+  ];
+
+  List<ItemType> _resolveTabOrder(bool isSimkl) => isSimkl
+      ? const [ItemType.movie]
+      : const [ItemType.anime, ItemType.manga, ItemType.novel];
+
   @override
   void initState() {
     super.initState();
     manager.initializeAvailable();
     _tabBarController = TabController(
-      length: ItemType.values.length * 2,
+      length: _tabOrder.length * 2,
       vsync: this,
     );
 
     _tabBarController.addListener(() {
       if (_tabBarController.indexIsChanging) return;
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isSimkl =
+        Provider.of<MediaServiceProvider>(context).currentService is SimklService;
+    final desired = _resolveTabOrder(isSimkl);
+    if (desired.length != _tabOrder.length ||
+        desired.first != _tabOrder.first) {
+      _tabOrder = desired;
+      _tabBarController.dispose();
+      _tabBarController = TabController(
+        length: _tabOrder.length * 2,
+        vsync: this,
+      );
+      if (isSimkl) {
+        unawaited(manager[ItemType.movie].initializeInstalled(ItemType.movie));
+        unawaited(manager[ItemType.movie].initializeAvailable(ItemType.movie));
+      }
+    }
   }
 
   @override
@@ -60,11 +94,10 @@ class ExtensionScreenState extends State<ExtensionScreen>
     super.dispose();
   }
 
-  ItemType get _currentType => switch (_tabBarController.index ~/ 2) {
-    0 => ItemType.anime,
-    1 => ItemType.manga,
-    _ => ItemType.novel,
-  };
+  ItemType get _currentType {
+    final idx = (_tabBarController.index ~/ 2).clamp(0, _tabOrder.length - 1);
+    return _tabOrder[idx];
+  }
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).colorScheme;
@@ -564,11 +597,12 @@ class ExtensionScreenState extends State<ExtensionScreen>
 
     for (final type in _tabOrder) {
       final manager = this.manager[type].state(type);
+      final label = type == ItemType.movie ? 'Movies & TV' : type.name;
 
       tabs.add(
         tabWidget(
           context,
-          'Installed ${type.name}',
+          'Installed $label',
           manager.installed.value.length,
         ),
       );
@@ -576,7 +610,7 @@ class ExtensionScreenState extends State<ExtensionScreen>
       tabs.add(
         tabWidget(
           context,
-          'Available ${type.name}',
+          'Available $label',
           manager.available.value.length,
         ),
       );
@@ -585,7 +619,6 @@ class ExtensionScreenState extends State<ExtensionScreen>
     return tabs;
   }
 
-  static const _tabOrder = [ItemType.anime, ItemType.manga, ItemType.novel];
   List<Widget> _buildTabViews(String query) {
     final views = <Widget>[];
 
@@ -595,10 +628,12 @@ class ExtensionScreenState extends State<ExtensionScreen>
       final installed = manager.installed.value;
       final available = manager.available.value;
 
+      final typeLabel = type == ItemType.movie ? 'movies & TV' : type.name;
+
       views.add(
         installed.isEmpty
             ? _emptyMessage(
-                'No installed ${type.name} extensions',
+                'No installed $typeLabel extensions',
                 onRefresh: () async {
                   switch (type) {
                     case ItemType.anime:
@@ -609,6 +644,9 @@ class ExtensionScreenState extends State<ExtensionScreen>
                       break;
                     case ItemType.novel:
                       await this.manager[type].fetchInstalledNovelExtensions();
+                      break;
+                    case ItemType.movie:
+                      await this.manager[type].fetchInstalledMovieExtensions();
                       break;
                   }
                 },
@@ -631,7 +669,7 @@ class ExtensionScreenState extends State<ExtensionScreen>
               )
             : available.isEmpty
             ? _emptyMessage(
-                'No available ${type.name} extensions',
+                'No available $typeLabel extensions',
                 onRefresh: () async {
                   switch (type) {
                     case ItemType.anime:
@@ -642,6 +680,9 @@ class ExtensionScreenState extends State<ExtensionScreen>
                       break;
                     case ItemType.novel:
                       await this.manager[type].fetchNovelExtensions();
+                      break;
+                    case ItemType.movie:
+                      await this.manager[type].fetchMovieExtensions();
                       break;
                   }
                 },

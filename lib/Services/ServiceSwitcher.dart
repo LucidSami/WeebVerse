@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../Api/Anilist/AnilistService.dart';
 import '../Api/MyAnimeList/MalService.dart';
+import '../Api/Simkl/SimklService.dart';
 import '../Functions/Function.dart';
 import '../Theme/LanguageSwitcher.dart';
 import '../Widgets/CustomBottomDialog.dart';
@@ -35,6 +36,8 @@ class MediaServiceProvider with ChangeNotifier {
       newService.data.getSavedToken();
       if (newService is MalService) {
         Refresh.refreshService(RefreshId.Mal);
+      } else if (newService is SimklService) {
+        Refresh.refreshService(RefreshId.Simkl);
       } else if (newService is AnilistService) {
         Refresh.refreshService(RefreshId.Anilist);
       }

@@ -1,4 +1,3 @@
-import 'package:weebverse/Functions/string_extensions.dart';
 import 'package:weebverse/Theme/ThemeProvider.dart';
 import 'package:weebverse/Widgets/CachedNetworkImage.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
@@ -18,11 +17,7 @@ class EpisodeCardView extends StatelessWidget {
     super.key,
     required this.episode,
     required this.mediaData,
-  }) : isWatched =
-            (mediaData.userProgress != null && mediaData.userProgress! > 0)
-                ? mediaData.userProgress!.toDouble() >=
-                    episode.episodeNumber.toDouble()
-                : false;
+  }) : isWatched = mediaData.isEpisodeWatched(episode);
 
   @override
   Widget build(BuildContext context) {
@@ -52,7 +47,7 @@ class EpisodeCardView extends StatelessWidget {
           handleProgress(
             context: context,
             mediaId: mediaData.id,
-            ep: episode.episodeNumber,
+            ep: mediaData.episodeProgressKey(episode),
             width: double.infinity,
           )
         ],

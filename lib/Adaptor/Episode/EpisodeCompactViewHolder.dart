@@ -1,4 +1,3 @@
-import 'package:weebverse/Functions/string_extensions.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -17,11 +16,7 @@ class EpisodeCompactView extends StatelessWidget {
     super.key,
     required this.episode,
     required this.mediaData,
-  }) : isWatched =
-            (mediaData.userProgress != null && mediaData.userProgress! > 0)
-                ? mediaData.userProgress!.toDouble() >=
-                    episode.episodeNumber.toDouble()
-                : false;
+  }) : isWatched = mediaData.isEpisodeWatched(episode);
 
   @override
   Widget build(BuildContext context) {
@@ -48,7 +43,7 @@ class EpisodeCompactView extends StatelessWidget {
             child: handleProgress(
               context: context,
               mediaId: mediaData.id,
-              ep: episode.episodeNumber,
+              ep: mediaData.episodeProgressKey(episode),
               width: double.infinity,
             ),
           ),

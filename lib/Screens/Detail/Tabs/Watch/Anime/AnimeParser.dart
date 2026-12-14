@@ -6,6 +6,7 @@ import 'package:get/get_rx/src/rx_types/rx_types.dart';
 
 import '../../../../../Api/EpisodeDetails/Anify/Anify.dart';
 import '../../../../../Api/EpisodeDetails/Kitsu/Kitsu.dart';
+import '../../../../../Api/Simkl/SimklQueries.dart';
 import '../../../../../DataClass/Media.dart';
 import '../../../../../Preferences/IsarDataClasses/MediaSettings/MediaSettings.dart';
 import '../Functions/CloudflareHelper.dart';
@@ -17,6 +18,11 @@ class AnimeParser extends BaseParser {
   var anifyEpisodeList = Rxn<Map<String, DEpisode>>(null);
   var kitsuEpisodeList = Rxn<Map<String, DEpisode>>(null);
   var fillerEpisodesList = Rxn<Map<String, DEpisode>>(null);
+  final RxMap<int, List<DEpisode>> episodesBySeason = <int, List<DEpisode>>{}.obs;
+  final RxList<int> sortedSeasons = <int>[].obs;
+  final RxInt selectedSeason = 1.obs;
+  final RxMap<int, List<DEpisode>> simklSeasonMetadata =
+      <int, List<DEpisode>>{}.obs;
   var viewType = 0.obs;
   Media? currentMedia;
 
@@ -48,20 +54,7 @@ class AnimeParser extends BaseParser {
           reversed.value = s.isReverse;
           toggledScanlators.value = t;
           if (unModifiedEpisodeList.value != null) {
-            episodeList.value = Map.fromEntries(
-              unModifiedEpisodeList.value!.entries.where((entry) {
-                final scanlator = entry.value.scanlator;
-
-                if (scanlator == null) return true;
-
-                final index = this.scanlator.value?.indexOf(scanlator) ?? -1;
-                if (index < 0) return false;
-
-                final toggled = toggledScanlators.value;
-                if (toggled == null || index >= toggled.length) return true;
-                return toggled[index];
-              }),
-            );
+            episodeList.value = _filterByScanlator(unModifiedEpisodeList.value!);
           }
           MediaSettings.saveMediaSettings(
             media
@@ -85,11 +78,69 @@ class AnimeParser extends BaseParser {
     });
   }
 
+  Map<String, DEpisode> _filterByScanlator(Map<String, DEpisode> sourceMap) {
+    return Map.fromEntries(
+      sourceMap.entries.where((entry) {
+        final scan = entry.value.scanlator;
+        if (scan == null) return true;
+        final index = scanlator.value?.indexOf(scan) ?? -1;
+        if (index < 0) return true;
+        final toggled = toggledScanlators.value;
+        if (toggled == null || index >= toggled.length) return true;
+        return toggled[index];
+      }),
+    );
+  }
+
+  bool get hasPreviousSeason {
+    final idx = sortedSeasons.indexOf(selectedSeason.value);
+    return idx > 0;
+  }
+
+  bool get hasNextSeason {
+    final idx = sortedSeasons.indexOf(selectedSeason.value);
+    return idx >= 0 && idx < sortedSeasons.length - 1;
+  }
+
+  void selectSeason(int season) {
+    final seasonEps = episodesBySeason[season];
+    if (seasonEps == null) return;
+    selectedSeason.value = season;
+    final sorted = processEpisodes(seasonEps);
+    if (currentMedia != null) {
+      applyMetadataToEpisodes(sorted, currentMedia!);
+    }
+    final uniqueScanlators = {
+      for (final element in sorted.values)
+        if (element.scanlator != null) element.scanlator!,
+    };
+    scanlator.value = uniqueScanlators.toList();
+    toggledScanlators.value = List<bool>.filled(uniqueScanlators.length, true);
+    unModifiedEpisodeList.value = sorted;
+    episodeList.value = sorted;
+  }
+
+  void previousSeason() {
+    final idx = sortedSeasons.indexOf(selectedSeason.value);
+    if (idx > 0) {
+      selectSeason(sortedSeasons[idx - 1]);
+    }
+  }
+
+  void nextSeason() {
+    final idx = sortedSeasons.indexOf(selectedSeason.value);
+    if (idx >= 0 && idx < sortedSeasons.length - 1) {
+      selectSeason(sortedSeasons[idx + 1]);
+    }
+  }
+
   @override
   void clearMediaContent() {
     super.clearMediaContent();
     unModifiedEpisodeList.value = null;
     episodeList.value = null;
+    episodesBySeason.clear();
+    sortedSeasons.clear();
     scanlator.value = null;
     toggledScanlators.value = null;
     dataLoaded.value = false;
@@ -178,6 +229,35 @@ class AnimeParser extends BaseParser {
       return;
     }
 
+    final isSimklShow = currentMedia != null && currentMedia!.isSimklShow;
+    if (isSimklShow) {
+      final grouped = <int, List<DEpisode>>{};
+      for (final ep in chapters) {
+        final seasonInt =
+            int.tryParse((ep.season ?? '').trim()) ??
+            MediaNameAdapter.findSeasonNumber(ep.name ?? '') ??
+            1;
+        final safeSeason = seasonInt > 0 ? seasonInt : 1;
+        ep.season ??= safeSeason.toString();
+        grouped.putIfAbsent(safeSeason, () => []).add(ep);
+      }
+
+      episodesBySeason.assignAll(grouped);
+      final seasons = grouped.keys.toList()..sort();
+      sortedSeasons.assignAll(seasons);
+
+      final preferredSeason = currentMedia!.userSeason;
+      final initialSeason = (preferredSeason != null && seasons.contains(preferredSeason))
+          ? preferredSeason
+          : (seasons.contains(1) ? 1 : seasons.first);
+      selectSeason(initialSeason);
+      error.value = null;
+      return;
+    }
+
+    episodesBySeason.clear();
+    sortedSeasons.clear();
+
     Map<String, DEpisode> sorted;
 
     if (chapters.length < 50) {
@@ -208,6 +288,28 @@ class AnimeParser extends BaseParser {
 
   Future<void> getEpisodeData(Media mediaData) async {
     currentMedia = mediaData;
+    if (mediaData.simkl) {
+      try {
+        if (mediaData.isSimklShow) {
+          final bySeason = await SimklQueries().getEpisodesBySeason(mediaData);
+          if (bySeason.isNotEmpty) {
+            simklSeasonMetadata.assignAll(bySeason);
+            if (episodeList.value != null && episodeList.value!.isNotEmpty) {
+              applyMetadataToEpisodes(episodeList.value!, mediaData);
+              if (unModifiedEpisodeList.value != null) {
+                applyMetadataToEpisodes(unModifiedEpisodeList.value!, mediaData);
+              }
+              episodeList.refresh();
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Error loading Simkl episode metadata: $e');
+      } finally {
+        episodeDataLoaded.value = true;
+      }
+      return;
+    }
     try {
       final results = await Future.wait([
         Anify.fetchAndParseMetadata(mediaData),
@@ -234,6 +336,69 @@ class AnimeParser extends BaseParser {
 
   void applyMetadataToEpisodes(
       Map<String, DEpisode> episodes, Media mediaData) {
+    if (mediaData.simkl) {
+      mediaData.anime?.episodes = episodes;
+      if (mediaData.isSimklMovie) {
+        for (final episode in episodes.values) {
+          episode.originalName ??= episode.name;
+          episode.originalEpisodeNumber ??= episode.episodeNumber;
+          final rawName = (episode.name ?? '').trim();
+          if (rawName.isEmpty ||
+              rawName.toLowerCase() == 'episode 1' ||
+              rawName.toLowerCase() == 'movie') {
+            episode.name = mediaData.mainName();
+          }
+          episode.title = episode.name;
+          if (episode.description == null || episode.description!.isEmpty) {
+            episode.description = mediaData.description ?? '';
+          }
+          if (episode.thumbnail == null || episode.thumbnail!.isEmpty) {
+            episode.thumbnail = mediaData.banner ?? mediaData.cover;
+          }
+        }
+        return;
+      }
+
+      final seasonList = simklSeasonMetadata[selectedSeason.value];
+      final Map<String, DEpisode>? seasonMetaMap = seasonList == null
+          ? null
+          : {for (final ep in seasonList) ep.episodeNumber: ep};
+
+      episodes.forEach((key, episode) {
+        episode.originalName ??= episode.name;
+        episode.originalEpisodeNumber ??= episode.episodeNumber;
+        final metaEp = seasonMetaMap != null
+            ? findMatchingMetadataEpisode(seasonMetaMap, key, episode)
+            : null;
+        final cleanMetaTitle = (metaEp?.name ?? '').trim();
+        final cleanProvTitle = (episode.name ?? '').trim();
+        final title = cleanMetaTitle.isNotEmpty
+            ? cleanMetaTitle
+            : cleanProvTitle.isNotEmpty
+                ? cleanProvTitle
+                : 'Episode ${episode.episodeNumber.isNotEmpty ? episode.episodeNumber : key}';
+        episode.name = title;
+        episode.title = title;
+        if (metaEp?.description?.isNotEmpty == true) {
+          episode.description = metaEp!.description!;
+        } else {
+          episode.description ??= '';
+        }
+        if (metaEp?.thumbnail?.isNotEmpty == true) {
+          episode.thumbnail = metaEp!.thumbnail!;
+        } else if (episode.thumbnail == null || episode.thumbnail!.isEmpty) {
+          episode.thumbnail = mediaData.banner ?? mediaData.cover;
+        }
+        if (metaEp?.dateUpload?.isNotEmpty == true) {
+          episode.dateUpload = metaEp!.dateUpload;
+        }
+        if (metaEp?.rating?.isNotEmpty == true) {
+          episode.rating = metaEp!.rating;
+        }
+      });
+      return;
+    }
+
     final anify = anifyEpisodeList.value;
     final kitsu = kitsuEpisodeList.value;
 

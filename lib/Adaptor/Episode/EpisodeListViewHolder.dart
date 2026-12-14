@@ -1,4 +1,3 @@
-import 'package:weebverse/Functions/string_extensions.dart';
 import 'package:weebverse/Theme/Colors.dart';
 import 'package:weebverse/Theme/ThemeProvider.dart';
 import 'package:weebverse/Widgets/CachedNetworkImage.dart';
@@ -19,11 +18,7 @@ class EpisodeListView extends StatelessWidget {
     super.key,
     required this.episode,
     required this.mediaData,
-  }) : isWatched =
-            (mediaData.userProgress != null && mediaData.userProgress! > 0)
-                ? mediaData.userProgress!.toString().toDouble() >=
-                    episode.episodeNumber.toDouble()
-                : false;
+  }) : isWatched = mediaData.isEpisodeWatched(episode);
 
   @override
   Widget build(BuildContext context) {
@@ -119,9 +114,7 @@ class EpisodeListView extends StatelessWidget {
                           ),
                         if (hasDate)
                           Text(
-                            episode.dateUpload!.contains('T')
-                                ? episode.dateUpload!.split('T').first
-                                : episode.dateUpload!,
+                            _formatDateUpload(episode.dateUpload!),
                             style: TextStyle(
                               fontSize: 11,
                               color: theme.onSurface.withOpacity(0.55),
@@ -234,12 +227,26 @@ class EpisodeListView extends StatelessWidget {
           handleProgress(
             context: context,
             mediaId: mediaData.id,
-            ep: episode.episodeNumber,
+            ep: mediaData.episodeProgressKey(episode),
             width: 162,
           )
         ],
       ),
     );
+  }
+
+  static String _formatDateUpload(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.contains('T')) return trimmed.split('T').first;
+    final epoch = int.tryParse(trimmed);
+    if (epoch != null && epoch > 100000000) {
+      final ms = epoch > 100000000000 ? epoch : epoch * 1000;
+      final dt = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+      final m = dt.month.toString().padLeft(2, '0');
+      final d = dt.day.toString().padLeft(2, '0');
+      return '${dt.year}-$m-$d';
+    }
+    return trimmed;
   }
 
   Widget _buildEpisodeDescription(ColorScheme theme) {

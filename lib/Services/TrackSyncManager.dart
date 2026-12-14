@@ -470,6 +470,7 @@ class TrackSyncManager {
     required Media media,
     required String episodeOrChapterNumber,
   }) async {
+    if (media.simkl) return;
     _ensureIdMapsLoaded();
     final isAnime = _isMediaAnime(media);
     if (media.idMAL != null && media.idAnilist != null) {
@@ -812,6 +813,7 @@ class TrackSyncManager {
     bool fromMal = false,
     List<String>? customList,
   }) async {
+    if (media.simkl) return;
     _ensureIdMapsLoaded();
     final isAnime = _isMediaAnime(media);
     if (media.idMAL != null && media.idAnilist != null) {
@@ -975,6 +977,7 @@ class TrackSyncManager {
     required Media media,
     bool fromMal = false,
   }) async {
+    if (media.simkl) return;
     _ensureIdMapsLoaded();
     final isAnime = _isMediaAnime(media);
     final bool anilistLoggedIn =

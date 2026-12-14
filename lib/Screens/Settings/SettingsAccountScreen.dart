@@ -5,6 +5,7 @@ import 'package:get/get.dart';
 
 import '../../Api/Anilist/Anilist.dart';
 import '../../Api/MyAnimeList/Mal.dart';
+import '../../Api/Simkl/Simkl.dart';
 import '../../Theme/LanguageSwitcher.dart';
 import '../../Widgets/AlertDialogBuilder.dart';
 import '../../Widgets/LoadSvg.dart';
@@ -64,6 +65,21 @@ class SettingsAccountScreenState extends BaseSettingsScreen {
           ..setNegativeButton(getString.no, null)
           ..show(),
         onLogIn: () => Mal.login(context),
+      ),
+      _buildAccountSection(
+        context,
+        iconPath: 'assets/svg/simkl.svg',
+        title: 'Simkl',
+        isLoggedIn: Simkl.token,
+        username: Simkl.username,
+        avatarUrl: Simkl.avatar,
+        onLogOut: () => AlertDialogBuilder(context)
+          ..setTitle(getString.logout('Simkl'))
+          ..setMessage(getString.confirmLogout)
+          ..setPositiveButton(getString.yes, Simkl.removeSavedToken)
+          ..setNegativeButton(getString.no, null)
+          ..show(),
+        onLogIn: () => Simkl.login(context),
       ),
     ];
   }

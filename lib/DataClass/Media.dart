@@ -116,6 +116,21 @@ class Media {
   bool cameFromContinue = false;
   bool cameFromHome = false;
   bool mal = false;
+  bool simkl = false;
+  String? simklType;
+  String? idImdb;
+  int? idTmdb;
+  double? imdbScore;
+  int? imdbVotes;
+  double? simklScore;
+  int? simklVotes;
+  int? totalSeasons;
+  int? userSeason;
+  String? certification;
+  String? network;
+  String? director;
+  int? runtimeMinutes;
+  List<String>? simklWatchedEpisodes;
   bool kitsu = false;
   int? idAnilist;
   int? idMAL;
@@ -193,18 +208,78 @@ class Media {
     this.cameFromContinue = false,
     this.cameFromHome = false,
     this.mal = false,
+    this.simkl = false,
+    this.simklType,
+    this.idImdb,
+    this.idTmdb,
+    this.imdbScore,
+    this.imdbVotes,
+    this.simklScore,
+    this.simklVotes,
+    this.totalSeasons,
+    this.userSeason,
+    this.certification,
+    this.network,
+    this.director,
+    this.runtimeMinutes,
+    this.simklWatchedEpisodes,
     this.kitsu = false,
     this.sourceData,
   }) : settings = settings ?? MediaSettings();
+
+  bool get isSimklMovie =>
+      simkl && (simklType == 'movies' || format?.toUpperCase() == 'MOVIE');
+
+  bool get isSimklShow => simkl && !isSimklMovie;
+
+  bool isEpisodeWatched(DEpisode ep) {
+    if (!simkl) {
+      if (userProgress == null || userProgress! <= 0) return false;
+      final epNum = double.tryParse(ep.episodeNumber.trim());
+      if (epNum == null) return false;
+      return userProgress!.toDouble() >= epNum;
+    }
+    if (isSimklMovie) {
+      return userStatus == 'COMPLETED' || (userProgress ?? 0) >= 1;
+    }
+    final epInt = int.tryParse(ep.episodeNumber.trim()) ??
+        double.tryParse(ep.episodeNumber.trim())?.toInt();
+    final seasonInt = int.tryParse((ep.season ?? '').trim()) ?? 1;
+    if (epInt != null &&
+        simklWatchedEpisodes != null &&
+        simklWatchedEpisodes!.isNotEmpty) {
+      final token = 'S${seasonInt}E$epInt';
+      if (simklWatchedEpisodes!.contains(token)) return true;
+    }
+    if (epInt == null) return false;
+    if (userSeason != null && userSeason! > 0) {
+      if (seasonInt < userSeason!) return true;
+      if (seasonInt > userSeason!) return false;
+    } else if (seasonInt > 1) {
+      return false;
+    }
+    return userProgress != null && userProgress! >= epInt;
+  }
+
+  String episodeProgressKey(DEpisode ep) {
+    if (!simkl) return ep.episodeNumber;
+    if (isSimklMovie) return 'movie';
+    final rawSeason = (ep.season ?? '').trim();
+    if (rawSeason.isNotEmpty) {
+      return 'S${rawSeason}E${ep.episodeNumber}';
+    }
+    return ep.episodeNumber;
+  }
 
   factory Media.fromJson(Map<String, dynamic> json) {
     final rawName = json['name'] as String?;
     final rawUserPref = json['userPreferredName'] as String?;
     final rawRomaji = json['nameRomaji'] as String?;
     final isMal = json['mal'] as bool? ?? false;
+    final isSimkl = json['simkl'] as bool? ?? false;
 
     // For AniList media, ensure English title is prioritized over romaji
-    if (!isMal && rawName != null && rawName.trim().isNotEmpty) {
+    if (!isMal && !isSimkl && rawName != null && rawName.trim().isNotEmpty) {
       if (rawUserPref == null || rawUserPref.isEmpty || rawUserPref == rawRomaji) {
         final mutableJson = Map<String, dynamic>.from(json);
         mutableJson['userPreferredName'] = rawName.trim();

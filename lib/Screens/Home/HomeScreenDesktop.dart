@@ -227,7 +227,7 @@ class HomeScreenDesktopState extends State<HomeScreenDesktop> {
             children: [
               MediaCard(
                 context,
-                getString.list(getString.anime).toUpperCase(),
+                screen.firstListTitle.toUpperCase(),
                 screen.listImages.value[0] ?? 'https://bit.ly/31bsIHq',
                 onTap: () => navigateToPage(
                   context,
@@ -239,7 +239,7 @@ class HomeScreenDesktopState extends State<HomeScreenDesktop> {
               ),
               MediaCard(
                 context,
-                getString.list(getString.manga).toUpperCase(),
+                screen.secondListTitle.toUpperCase(),
                 screen.listImages.value[1] ?? 'https://bit.ly/2ZGfcuG',
                 onTap: () => navigateToPage(
                   context,

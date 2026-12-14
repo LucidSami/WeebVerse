@@ -92,6 +92,8 @@ abstract class Extension {
 
   bool get supportsNovel => true;
 
+  bool get supportsMovie => false;
+
   DownloadablePlugin? get plugin => null;
 
   (Type, SourceMethods Function(Source)) get sourceMethodFactories;
@@ -169,6 +171,8 @@ abstract class Extension {
   ExtensionState get manga => state(ItemType.manga);
 
   ExtensionState get novel => state(ItemType.novel);
+
+  ExtensionState get movie => state(ItemType.movie);
   void dispose() async {}
 
   Future<bool> ensureInitialized() async {
@@ -227,6 +231,12 @@ abstract class Extension {
             unawaited(fetchInstalledNovelExtensions());
           }
           break;
+
+        case ItemType.movie:
+          if (supportsMovie) {
+            unawaited(fetchInstalledMovieExtensions());
+          }
+          break;
       }
       loadSelectedLanguages(type);
     } catch (e, s) {
@@ -269,6 +279,12 @@ abstract class Extension {
             unawaited(fetchNovelExtensions());
           }
           break;
+
+        case ItemType.movie:
+          if (supportsMovie) {
+            unawaited(fetchMovieExtensions());
+          }
+          break;
       }
     } catch (e, s) {
       Logger.log(
@@ -302,6 +318,11 @@ abstract class Extension {
   }
 
   @mustCallSuper
+  Future<void> fetchMovieExtensions() async {
+    if (!isReady && !await ensureInitialized()) return;
+  }
+
+  @mustCallSuper
   Future<void> fetchInstalledAnimeExtensions() async {
     if (!isReady && !await ensureInitialized()) return;
   }
@@ -316,9 +337,16 @@ abstract class Extension {
     if (!isReady && !await ensureInitialized()) return;
   }
 
+  @mustCallSuper
+  Future<void> fetchInstalledMovieExtensions() async {
+    if (!isReady && !await ensureInitialized()) return;
+  }
+
   Set<String> get schemes => {};
 
   void handleSchemes(Uri uri) {}
+
+  void handleSchemeForType(Uri uri, ItemType type) => handleSchemes(uri);
 
   List<ExtensionSetting> settings(BuildContext context) => [];
 
@@ -639,17 +667,20 @@ abstract class Extension {
     ItemType.anime => supportsAnime,
     ItemType.manga => supportsManga,
     ItemType.novel => supportsNovel,
+    ItemType.movie => supportsMovie,
   };
   Future<void> fetchExtension(ItemType type) => switch (type) {
     ItemType.anime => fetchAnimeExtensions(),
     ItemType.manga => fetchMangaExtensions(),
     ItemType.novel => fetchNovelExtensions(),
+    ItemType.movie => fetchMovieExtensions(),
   };
 
   Future<void> fetchInstalledExtensions(ItemType type) => switch (type) {
     ItemType.anime => fetchInstalledAnimeExtensions(),
     ItemType.manga => fetchInstalledMangaExtensions(),
     ItemType.novel => fetchInstalledNovelExtensions(),
+    ItemType.movie => fetchInstalledMovieExtensions(),
   };
 }
 

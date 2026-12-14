@@ -409,7 +409,8 @@ class WrongTitleDialogState extends State<WrongTitleDialog> {
     return MediaAdaptor(
       type: 3,
       mediaList: data.toMedia(
-        isAnime: widget.source.itemType == ItemType.anime,
+        isAnime: widget.source.itemType == ItemType.anime ||
+            widget.source.itemType == ItemType.movie,
         source: widget.source,
       ),
       onMediaTap: (index, media) {

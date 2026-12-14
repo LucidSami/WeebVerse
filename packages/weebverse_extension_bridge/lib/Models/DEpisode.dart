@@ -16,6 +16,7 @@ class DEpisode {
   String? originalEpisodeNumber;
   String? memo;
   String? rating;
+  int? runTime;
   List<DEpisode>? siblings;
   List<Video>? servers;
 
@@ -35,6 +36,7 @@ class DEpisode {
     this.originalEpisodeNumber,
     this.memo,
     this.rating,
+    this.runTime,
     this.siblings,
     this.servers,
   });
@@ -95,6 +97,9 @@ class DEpisode {
           episodeStr,
       memo: json['memo']?.toString(),
       rating: json['rating']?.toString(),
+      runTime: (json['runTime'] ?? json['runtime']) is num
+          ? ((json['runTime'] ?? json['runtime']) as num).toInt()
+          : int.tryParse((json['runTime'] ?? json['runtime'])?.toString() ?? ''),
     );
   }
 
@@ -113,12 +118,17 @@ class DEpisode {
         ? rawScanlator
         : (episodeGroup != null && episodeGroup.isNotEmpty)
             ? episodeGroup
-            : (validSeason != null ? 'Season $validSeason' : null);
+            : null;
 
     final rawNum = json['episodeNumber'] ?? json['episode'] ?? '1';
     final formattedNum = _formatEpisodeNumber(rawNum);
     final rawDate =
         json['dateUpload']?.toString() ?? json['date_upload']?.toString();
+    final rawRunTime =
+        json['runTime'] ?? json['runtime'] ?? extraData?['runTime'];
+    final parsedRunTime = rawRunTime is num
+        ? rawRunTime.toInt()
+        : int.tryParse(rawRunTime?.toString() ?? '');
 
     return DEpisode(
       url: (json['dataUrl'] ?? json['url'])?.toString(),
@@ -139,6 +149,7 @@ class DEpisode {
       episodeNumber: formattedNum.isNotEmpty ? formattedNum : '1',
       originalEpisodeNumber: rawNum.toString(),
       rating: json['rating']?.toString(),
+      runTime: parsedRunTime,
     );
   }
 
@@ -158,5 +169,6 @@ class DEpisode {
     'episode_number': originalEpisodeNumber ?? episodeNumber,
     'memo': memo,
     'rating': rating,
+    if (runTime != null) 'runTime': runTime,
   };
 }

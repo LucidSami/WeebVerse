@@ -105,8 +105,11 @@ actual object ExtensionLoader {
                 jarFile.absolutePath
             )
 
-            val manifestText =
+            val manifestStream =
                 loader.getResourceAsStream("manifest.json")
+                    ?: loader.getResourceAsStream("plugins.manifest")
+            val manifestText =
+                manifestStream
                     ?.bufferedReader()
                     ?.use { it.readText() }
                     ?: error("manifest.json not found")
@@ -150,9 +153,50 @@ actual object ExtensionLoader {
     }
 
 
+    actual fun unloadExtensionsInDirectory(path: String) {
+        val dir = File(path)
+        val rawPrefix = dir.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
+        val canonicalPrefix = runCatching { dir.canonicalPath }.getOrNull()
+            ?.trimEnd(File.separatorChar)?.plus(File.separatorChar)
+
+        fun matchesDir(candidate: String?): Boolean {
+            if (candidate.isNullOrBlank()) return false
+            if (candidate.startsWith(rawPrefix)) return true
+            if (canonicalPrefix != null && candidate.startsWith(canonicalPrefix)) return true
+            val canCand = runCatching { File(candidate).canonicalPath }.getOrNull() ?: return false
+            return canonicalPrefix != null && canCand.startsWith(canonicalPrefix)
+        }
+
+        val matchingKeys = plugins.keys.filter(::matchesDir).toList()
+        for (key in matchingKeys) {
+            val loaded = plugins.remove(key)
+            if (loaded != null) {
+                try {
+                    loaded.plugin.beforeUnload()
+                } catch (_: Exception) {
+                }
+            }
+            val jarCandidate = File(File(File(key).parentFile, "jar"), "${File(key).nameWithoutExtension}.jar").absolutePath
+            if (loadedJarPaths.remove(jarCandidate)) {
+                PackageTools.invalidateClassLoader(jarCandidate)
+            }
+        }
+
+        APIHolder.allProviders.removeIf { matchesDir(it.sourcePlugin) }
+        synchronized(APIHolder.apis) {
+            APIHolder.apis.removeIf { matchesDir(it.sourcePlugin) }
+        }
+        // Preserve built-in extractors (`sourcePlugin == null`) and extractors from other dirs!
+        extractorApis.removeIf { matchesDir(it.sourcePlugin) }
+
+        Logger.log("Unloaded ${matchingKeys.size} plugins in $path")
+    }
+
     actual fun unloadExtensions() {
         APIHolder.allProviders.clear()
-        APIHolder.apis.clear()
+        synchronized(APIHolder.apis) {
+            APIHolder.apis.clear()
+        }
 
         plugins.values.forEach {
             try {
@@ -160,12 +204,13 @@ actual object ExtensionLoader {
             } catch (_: Exception) {
             }
         }
-        extractorApis.clear()
+        // NEVER wipe built-in extractors (`sourcePlugin == null`)!
+        extractorApis.removeIf { it.sourcePlugin != null }
         plugins.clear()
         loadedJarPaths.forEach { PackageTools.invalidateClassLoader(it) }
         loadedJarPaths.clear()
 
-        Logger.log("Unloaded all plugins")
+        Logger.log("Unloaded all plugins (preserved built-in extractors)")
     }
 
 }

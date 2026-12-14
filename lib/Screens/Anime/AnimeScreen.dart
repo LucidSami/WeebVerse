@@ -1,5 +1,4 @@
 import 'package:weebverse/Functions/Extensions.dart';
-import 'package:weebverse/Theme/LanguageSwitcher.dart';
 import 'package:weebverse/Theme/ThemeManager.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get_state_manager/src/rx_flutter/rx_obx_widget.dart';
@@ -79,7 +78,12 @@ class AnimeScreenState extends State<AnimeScreen> {
                 ),
               ),
             ),
-            ServiceSwitcherBar(title: getString.anime.toUpperCase()),
+            ServiceSwitcherBar(
+              title: Provider.of<MediaServiceProvider>(
+                context,
+                listen: false,
+              ).currentService.navBarItem[0].label,
+            ),
             Positioned(
               bottom: 92,
               left: 8.0,

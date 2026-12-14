@@ -281,7 +281,7 @@ void _mergeSubtitlesAcrossVideos(List<Video> videos) {
 }
 
 String _scopedEpisodePrefKey(Media media, Source source, String suffix) =>
-    "${media.id}-${source.managerId ?? 'ext'}-${source.id ?? source.name}-$suffix";
+    "${media.simkl ? 'simkl-' : ''}${media.id}-${source.managerId ?? 'ext'}-${source.id ?? source.name}-$suffix";
 
 T? _loadScopedEpisodePref<T>(
   Media media,
@@ -967,16 +967,39 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
   }
 
   bool _applyVideos(List<Video> batch) {
-    var added = false;
+    var changed = false;
     for (final v in batch) {
       final cleanUrl = v.url.trim();
       if (cleanUrl.isEmpty || cleanUrl.toLowerCase() == 'null') continue;
-      if (_seenKeys.add(_videoDedupeKey(v))) {
+      final dedupeKey = _videoDedupeKey(v);
+      if (_seenKeys.add(dedupeKey)) {
         _videos.add(v);
-        added = true;
+        changed = true;
+      } else if (v.subtitles != null && v.subtitles!.isNotEmpty) {
+        final existingIdx = _videos.indexWhere(
+          (existing) => _videoDedupeKey(existing) == dedupeKey,
+        );
+        if (existingIdx != -1) {
+          final existing = _videos[existingIdx];
+          final merged = List<Track>.from(existing.subtitles ?? const <Track>[]);
+          final existingFiles =
+              merged.map((t) => t.file?.trim()).whereType<String>().toSet();
+          var addedSub = false;
+          for (final s in v.subtitles!) {
+            final f = s.file?.trim();
+            if (f != null && f.isNotEmpty && existingFiles.add(f)) {
+              merged.add(s);
+              addedSub = true;
+            }
+          }
+          if (addedSub) {
+            existing.subtitles = merged;
+            changed = true;
+          }
+        }
       }
     }
-    if (added && _videos.isNotEmpty) {
+    if (changed && _videos.isNotEmpty) {
       if (widget.source.methods is CloudStreamSourceMethods) {
         _mergeSubtitlesAcrossVideos(_videos);
       }
@@ -998,7 +1021,7 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
         ..clear()
         ..addAll(indexed.map((e) => e.value));
     }
-    return added;
+    return changed;
   }
 
   void _finalizeExtraction() {

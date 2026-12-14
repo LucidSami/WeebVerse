@@ -384,6 +384,7 @@ class AniyomiExtensions extends Extension with TachiyomiRepoBackend {
             await fetchInstalledMangaExtensions();
             break;
           case ItemType.novel:
+          case ItemType.movie:
             break;
         }
         final raw = state(type).rawAvailable.value;
@@ -417,6 +418,7 @@ class AniyomiExtensions extends Extension with TachiyomiRepoBackend {
             await fetchInstalledMangaExtensions();
             break;
           case ItemType.novel:
+          case ItemType.movie:
             break;
         }
         state(type).installed.value = state(
@@ -464,6 +466,7 @@ class AniyomiExtensions extends Extension with TachiyomiRepoBackend {
           await fetchInstalledMangaExtensions();
           break;
         case ItemType.novel:
+        case ItemType.movie:
           break;
       }
 

@@ -76,7 +76,7 @@ void main() {
       expect(parsed.first.isNsfw, isTrue);
     });
 
-    test('DMedia.fromCs and DEpisode.fromCs preserve episodeGroup and inject title into JSON url', () {
+    test('DMedia.fromCs and DEpisode.fromCs preserve episodeGroup and keep JSON url intact', () {
       final media = DMedia.fromCs({
         'title': 'Frieren',
         'url': 'https://provider.site/frieren',
@@ -102,7 +102,7 @@ void main() {
       expect(media.episodes?.last.scanlator, equals('Dub'));
 
       final decodedEp1 = jsonDecode(media.episodes!.first.url!) as Map<String, dynamic>;
-      expect(decodedEp1['title'], equals('Frieren'));
+      expect(decodedEp1.containsKey('title'), isFalse);
       expect(decodedEp1['id'], equals('ep1'));
     });
 

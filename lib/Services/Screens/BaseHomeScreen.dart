@@ -9,4 +9,8 @@ abstract class BaseHomeScreen extends BaseMediaScreen {
   String get firstInfoString => getString.episodeWatched;
 
   String get secondInfoString => getString.chapterRead;
+
+  String get firstListTitle => getString.list(getString.anime);
+
+  String get secondListTitle => getString.list(getString.manga);
 }

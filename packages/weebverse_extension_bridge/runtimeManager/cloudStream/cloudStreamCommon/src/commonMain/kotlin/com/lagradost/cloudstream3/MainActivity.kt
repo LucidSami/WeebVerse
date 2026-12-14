@@ -58,8 +58,39 @@ val app: Requests by lazy {
 
 val api: Requests get() = app
 
-open class CommonActivity : android.app.Activity()
-class MainActivity : CommonActivity() {
+object CommonActivity {
+    val activity: android.app.Activity?
+        get() = MainActivity.activity
+
+    val screenWidth: Int
+        get() = 1920
+
+    val screenHeight: Int
+        get() = 1080
+
+    fun showToast(message: String?, duration: Int? = null) {
+        if (!message.isNullOrBlank()) {
+            com.weebverse.extension_bridge.logger.Logger.log("Toast: $message")
+        }
+    }
+
+    fun showToast(message: Int, duration: Int? = null) {
+        com.weebverse.extension_bridge.logger.Logger.log("Toast(resId=$message)")
+    }
+
+    fun showToast(message: UiText?, duration: Int? = null) {
+        val text = when (message) {
+            is com.lagradost.cloudstream3.utils.UiText.StringValue -> message.value
+            is com.lagradost.cloudstream3.utils.UiText.DynamicString -> message.value
+            else -> null
+        }
+        if (!text.isNullOrBlank()) {
+            com.weebverse.extension_bridge.logger.Logger.log("Toast: $text")
+        }
+    }
+}
+
+class MainActivity : android.app.Activity() {
     companion object {
         var context: android.content.Context? = null
         var activity: android.app.Activity? = null

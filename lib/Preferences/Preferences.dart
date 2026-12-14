@@ -44,6 +44,18 @@ class PrefName {
       },
       PrefLocation.COMMON);
 
+  static const Pref<Map<dynamic, dynamic>> simklHomeLayout = Pref(
+      'simklHomeLayoutOrder',
+      {
+        'Continue Watching Movies': true,
+        'Continue Watching Series': true,
+        'Planned Movies': true,
+        'Planned Series': true,
+        'Trending Movies': true,
+        'Trending Series': true,
+      },
+      PrefLocation.COMMON);
+
   static const Pref<Map<dynamic, dynamic>> extensionsHomeLayout = Pref(
       'extensionsHomeLayoutOrder',
       {
@@ -173,6 +185,17 @@ class PrefName {
       Pref<int>('malEpisodesWatched', -1, PrefLocation.PROTECTED);
   static const malChaptersRead =
       Pref<int>('malChaptersRead', 0, PrefLocation.PROTECTED);
+
+  static const simklToken = Pref('simklToken', '', PrefLocation.PROTECTED);
+  static const simklUsername =
+      Pref('simklUsername', '', PrefLocation.PROTECTED);
+  static const simklAvatar = Pref('simklAvatar', '', PrefLocation.PROTECTED);
+  static const simklBanner = Pref('simklBanner', '', PrefLocation.PROTECTED);
+  static const simklUserId = Pref<int>('simklUserId', -1, PrefLocation.PROTECTED);
+  static const simklMoviesWatched =
+      Pref<int>('simklMoviesWatched', 0, PrefLocation.PROTECTED);
+  static const simklEpisodesWatched =
+      Pref<int>('simklEpisodesWatched', 0, PrefLocation.PROTECTED);
 
   // irrelevant
   static const Pref<List<String>> GenresList =

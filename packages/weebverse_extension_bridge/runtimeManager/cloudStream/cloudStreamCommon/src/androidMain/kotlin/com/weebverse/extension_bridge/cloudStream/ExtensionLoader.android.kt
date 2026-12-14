@@ -138,9 +138,29 @@ actual object ExtensionLoader {
         }
     }
 
+    actual fun unloadExtensionsInDirectory(path: String) {
+        val prefix = File(path).absolutePath.trimEnd(File.separatorChar) + File.separatorChar
+        val keys = plugins.keys.filter { it.startsWith(prefix) }.toList()
+        keys.forEach { k ->
+            plugins.remove(k)?.let {
+                try {
+                    it.plugin.beforeUnload()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        APIHolder.allProviders.removeIf { it.sourcePlugin?.startsWith(prefix) == true }
+        synchronized(APIHolder.apis) {
+            APIHolder.apis.removeIf { it.sourcePlugin?.startsWith(prefix) == true }
+        }
+        extractorApis.removeIf { it.sourcePlugin?.startsWith(prefix) == true }
+    }
+
     actual fun unloadExtensions() {
         APIHolder.allProviders.clear()
-        APIHolder.apis.clear()
+        synchronized(APIHolder.apis) {
+            APIHolder.apis.clear()
+        }
 
         plugins.values.forEach {
             try {
@@ -148,7 +168,7 @@ actual object ExtensionLoader {
             } catch (_: Exception) {
             }
         }
-        extractorApis.clear()
+        extractorApis.removeIf { it.sourcePlugin != null }
         plugins.clear()
 
         Logger.log("Unloaded all plugins")

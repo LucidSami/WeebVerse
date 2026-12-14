@@ -97,6 +97,121 @@ Widget ScoreBadge(BuildContext context, Media mediaInfo) {
     );
   }
 
+  // Case 0: Simkl (isolated from AniList/MAL)
+  if (mediaInfo.simkl) {
+    Widget buildSimklBadge(String scoreText, {bool isBottomBadge = false}) {
+      return Container(
+        margin: EdgeInsets.only(bottom: isBottomBadge ? 0 : 2.0),
+        padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 2.0),
+        decoration: BoxDecoration(
+          color: mediaInfo.userScore != 0 && mediaInfo.userScore != null
+              ? theme.tertiary
+              : const Color(0xFF0099CC),
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(10.0),
+            bottomLeft: const Radius.circular(4.0),
+            topRight: const Radius.circular(4.0),
+            bottomRight:
+                isBottomBadge ? const Radius.circular(16.0) : Radius.zero,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              scoreText,
+              style: const TextStyle(
+                fontFamily: 'Poppins',
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+                fontSize: 10,
+              ),
+            ),
+            const SizedBox(width: 2),
+            const Text(
+              'S',
+              style: TextStyle(
+                fontFamily: 'Poppins',
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+                fontSize: 8,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildImdbBadge(String scoreText, {bool isOnlyBadge = false}) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 2.0),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5C518),
+          borderRadius: BorderRadius.only(
+            bottomRight: const Radius.circular(16.0),
+            topLeft: const Radius.circular(10.0),
+            bottomLeft:
+                isOnlyBadge ? const Radius.circular(4.0) : Radius.zero,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              scoreText,
+              style: const TextStyle(
+                fontFamily: 'Poppins',
+                color: Colors.black,
+                fontWeight: FontWeight.w900,
+                fontSize: 10,
+              ),
+            ),
+            const SizedBox(width: 2),
+            const Text(
+              'I',
+              style: TextStyle(
+                fontFamily: 'Poppins',
+                color: Colors.black,
+                fontWeight: FontWeight.w900,
+                fontSize: 8,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final simklVal = mediaInfo.simklScore ??
+        ((mediaInfo.meanScore != null && mediaInfo.meanScore! > 0)
+            ? mediaInfo.meanScore! / 10.0
+            : null);
+    final hasSimkl = simklVal != null && simklVal > 0;
+    final hasImdb = mediaInfo.imdbScore != null && mediaInfo.imdbScore! > 0;
+
+    if (!hasSimkl && !hasImdb) return const SizedBox.shrink();
+
+    return Positioned(
+      bottom: 0,
+      right: 0,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (hasSimkl)
+            buildSimklBadge(
+              simklVal.toStringAsFixed(1),
+              isBottomBadge: !hasImdb,
+            ),
+          if (hasImdb)
+            buildImdbBadge(
+              mediaInfo.imdbScore!.toStringAsFixed(1),
+              isOnlyBadge: !hasSimkl,
+            ),
+        ],
+      ),
+    );
+  }
+
   // Case 1: MAL is the source provider
   if (mediaInfo.mal) {
     final malScoreVal = mediaInfo.malScore ??

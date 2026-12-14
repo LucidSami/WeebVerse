@@ -13,6 +13,8 @@ class Source {
   String? managerId;
   bool? supportsLatest;
   bool? supportsPopular;
+  List<String>? tvTypes;
+  String? sourcePlugin;
 
   Source({
     this.id = '',
@@ -29,6 +31,8 @@ class Source {
     this.managerId,
     this.supportsLatest = false,
     this.supportsPopular = false,
+    this.tvTypes,
+    this.sourcePlugin,
   });
 
   static ItemType _parseItemType(Map<String, dynamic> json) {
@@ -65,6 +69,10 @@ class Source {
     managerId = json['managerId'];
     supportsLatest = json['supportsLatest'] ?? false;
     supportsPopular = json['supportsPopular'] ?? false;
+    tvTypes = (json['tvTypes'] as List?)
+        ?.map((e) => e.toString().toUpperCase())
+        .toList();
+    sourcePlugin = (json['sourcePlugin'] ?? json['plugin'])?.toString();
   }
 
   Map<String, dynamic> toJson() => {
@@ -82,13 +90,16 @@ class Source {
     'managerId': managerId,
     'supportsLatest': supportsLatest,
     'supportsPopular': supportsPopular,
+    if (tvTypes != null) 'tvTypes': tvTypes,
+    if (sourcePlugin != null) 'sourcePlugin': sourcePlugin,
   };
 }
 
 enum ItemType {
   manga,
   anime,
-  novel;
+  novel,
+  movie;
 
   @override
   String toString() {
@@ -99,6 +110,8 @@ enum ItemType {
         return 'Anime';
       case ItemType.novel:
         return 'Novel';
+      case ItemType.movie:
+        return 'Movies & TV';
     }
   }
 }

@@ -48,7 +48,7 @@ class AniyomiDesktopExtensions extends Extension
   final JavaBridge jni = createJavaBridge();
 
   final _client = MClient.init();
-  final _context = WeebVerseExtensionBridge.context;
+  BridgeContext get _context => WeebVerseExtensionBridge.context;
 
   @override
   http.Client get repoClient => _client;

@@ -46,12 +46,15 @@ class MediaListScreenState extends State<MediaListScreen> {
     final displayName = service.username.value.isNotEmpty
         ? service.username.value
         : currentService.getName;
+    final listSuffix = currentService.getName == 'Simkl'
+        ? (widget.anime ? 'Movie List' : 'Series List')
+        : getString.list(widget.anime ? getString.anime : getString.manga);
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
         backgroundColor: Colors.transparent,
         title: Text(
-          "$displayName ${getString.list(widget.anime ? getString.anime : getString.manga)}",
+          "$displayName $listSuffix",
           style: TextStyle(
             fontFamily: 'Poppins',
             fontWeight: FontWeight.w600,

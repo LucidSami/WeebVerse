@@ -325,7 +325,7 @@ class MediaInfoPageState extends State<MediaInfoPage> {
       onPressed: _togglingFav
           ? null
           : () async {
-              if (mediaData.mal) {
+              if (mediaData.mal || mediaData.simkl) {
                 snackString('Favorites are only supported on AniList');
                 return;
               }

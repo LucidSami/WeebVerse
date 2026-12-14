@@ -33,8 +33,13 @@ object APIHolder {
 
     fun getApiFromNameNull(apiName: String?): MainAPI? {
         if (apiName == null) return null
-        return synchronized(apis) { apis.firstOrNull { it.name == apiName } }
+        return synchronized(apis) {
+            apis.firstOrNull { it.name.equals(apiName, ignoreCase = true) }
+        }
     }
+
+    fun getApiFromName(apiName: String?): MainAPI =
+        getApiFromNameNull(apiName) ?: error("Provider not found: $apiName")
 
     suspend fun getCaptchaToken(url: String, key: String, referer: String? = null): String? = null
     

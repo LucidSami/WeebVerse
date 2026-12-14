@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../Api/Anilist/AnilistService.dart';
 import '../Api/MyAnimeList/MalService.dart';
+import '../Api/Simkl/SimklService.dart';
 import '../DataClass/Media.dart';
 import '../Screens/HomeNavBar.dart';
 import '../Theme/LanguageSwitcher.dart';
@@ -40,7 +41,10 @@ abstract class MediaService {
   static List<MediaService> get allServices => List.unmodifiable(_instances);
 
   static MediaService serviceForMedia(Media media, [MediaService? fallback]) {
-    if (media.mal) {
+    if (media.simkl) {
+      final simkl = _instances.firstWhereOrNull((s) => s is SimklService);
+      if (simkl != null) return simkl;
+    } else if (media.mal) {
       final mal = _instances.firstWhereOrNull((s) => s is MalService);
       if (mal != null) return mal;
     } else {
@@ -79,5 +83,6 @@ abstract class MediaService {
   static void init() {
     AnilistService();
     MalService();
+    SimklService();
   }
 }

@@ -50,6 +50,7 @@ class _RefreshController extends GetxController {
 enum RefreshId {
   Anilist,
   Mal,
+  Simkl,
   Kitsu,
   Extensions;
 
@@ -61,6 +62,8 @@ enum RefreshId {
         return 10;
       case RefreshId.Mal:
         return 20;
+      case RefreshId.Simkl:
+        return 40;
       case RefreshId.Kitsu:
         return 30;
       case RefreshId.Extensions:

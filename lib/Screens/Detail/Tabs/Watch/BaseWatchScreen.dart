@@ -109,12 +109,7 @@ abstract class BaseWatchScreen<T extends StatefulWidget> extends State<T> {
                 mediaData,
               ),
               onProviderChange: (managerId) {
-                final isAnime = mediaData.anime != null;
-                final itemType = isAnime
-                    ? ItemType.anime
-                    : isNovelMedia(mediaData)
-                        ? ItemType.novel
-                        : ItemType.manga;
+                final itemType = BaseParser.itemTypeForMedia(mediaData);
                 viewModel.switchManager(itemType, managerId, mediaData);
               },
             );

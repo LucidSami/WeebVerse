@@ -124,7 +124,8 @@ object RuntimeBridge {
         val iconUrl: String?,
         val internalName: String?,
         val hasSettings: Boolean = false,
-        val version: String? = null
+        val version: String? = null,
+        val supportedTypes: List<String> = emptyList(),
     )
 
     @JvmStatic
@@ -1155,20 +1156,23 @@ object RuntimeBridge {
                             ?: PluginManager.plugins[path]
                         val hasSettings = (pluginInstance as? com.lagradost.cloudstream3.plugins.Plugin)?.openSettings != null
                         val resolvedInternal = data?.internalName?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
-                        csPathRegistry[provider.name] = path
-                        csMetadataRegistry[provider.name] = ProviderMetadata(
+                        val resolvedSourcePlugin = provider.sourcePlugin ?: path
+                        val registryKey = "$resolvedSourcePlugin|${provider.name}"
+                        csPathRegistry[registryKey] = path
+                        csMetadataRegistry[registryKey] = ProviderMetadata(
                             id = provider.name,
                             name = provider.name,
                             mainUrl = provider.mainUrl,
                             lang = provider.lang,
-                            sourcePlugin = provider.sourcePlugin ?: path,
+                            sourcePlugin = resolvedSourcePlugin,
                             iconUrl = data?.iconUrl,
                             internalName = resolvedInternal,
                             hasSettings = hasSettings,
-                            version = data?.version?.takeIf { it > 0 }?.toString()
+                            version = data?.version?.takeIf { it > 0 }?.toString(),
+                            supportedTypes = provider.supportedTypes.map { it.name },
                         )
                         registeredCount++
-                        Log.d(TAG, "Registered CloudStream Provider: ${provider.name} (internal=$resolvedInternal)")
+                        Log.d(TAG, "Registered CloudStream Provider: ${provider.name} (internal=$resolvedInternal, bucket=$resolvedSourcePlugin)")
                     }
                 }
                 if (registeredCount == 0) {
@@ -1177,8 +1181,9 @@ object RuntimeBridge {
                     val hasSettings = (pluginInstance as? com.lagradost.cloudstream3.plugins.Plugin)?.openSettings != null
                     val fallbackName = data?.name?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
                     val resolvedInternal = data?.internalName?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
-                    csPathRegistry[fallbackName] = path
-                    csMetadataRegistry[fallbackName] = ProviderMetadata(
+                    val registryKey = "$path|$fallbackName"
+                    csPathRegistry[registryKey] = path
+                    csMetadataRegistry[registryKey] = ProviderMetadata(
                         id = fallbackName,
                         name = fallbackName,
                         mainUrl = data?.url ?: "",
@@ -1187,7 +1192,7 @@ object RuntimeBridge {
                         iconUrl = data?.iconUrl,
                         internalName = resolvedInternal,
                         hasSettings = hasSettings,
-                        version = data?.version?.takeIf { it > 0 }?.toString()
+                        version = data?.version?.takeIf { it > 0 }?.toString(),
                     )
                     Log.d(TAG, "Registered extractor-only CloudStream plugin: $fallbackName")
                 }
@@ -1200,21 +1205,28 @@ object RuntimeBridge {
     fun csUnloadPlugin(apiName: String, path: String? = null): Boolean {
         if (apiName.isBlank() && path.isNullOrBlank()) return false
 
-        val matchedEntries = csMetadataRegistry.entries.filter { (key, meta) ->
-            (apiName.isNotBlank() && (
-                key.equals(apiName, ignoreCase = true) ||
-                meta.internalName?.equals(apiName, ignoreCase = true) == true ||
-                File(meta.sourcePlugin ?: "").nameWithoutExtension.equals(apiName, ignoreCase = true)
-            )) || (!path.isNullOrBlank() && meta.sourcePlugin == path)
+        val hasExplicitPath = !path.isNullOrBlank()
+        val matchedEntries = csMetadataRegistry.entries.filter { (_, meta) ->
+            if (hasExplicitPath) {
+                meta.sourcePlugin == path
+            } else {
+                apiName.isNotBlank() && (
+                    meta.name.equals(apiName, ignoreCase = true) ||
+                    meta.internalName?.equals(apiName, ignoreCase = true) == true ||
+                    File(meta.sourcePlugin ?: "").nameWithoutExtension.equals(apiName, ignoreCase = true)
+                )
+            }
         }
 
         val sourcePluginsToUnload = mutableSetOf<String>()
-        if (!path.isNullOrBlank()) sourcePluginsToUnload.add(path)
-        matchedEntries.mapNotNull { it.value.sourcePlugin }.forEach { sourcePluginsToUnload.add(it) }
-        APIHolder.apis.filter {
-            (apiName.isNotBlank() && it.name.equals(apiName, ignoreCase = true)) ||
-            (!path.isNullOrBlank() && it.sourcePlugin == path)
-        }.mapNotNull { it.sourcePlugin }.forEach { sourcePluginsToUnload.add(it) }
+        if (hasExplicitPath) {
+            sourcePluginsToUnload.add(path!!)
+        } else {
+            matchedEntries.mapNotNull { it.value.sourcePlugin }.forEach { sourcePluginsToUnload.add(it) }
+            APIHolder.apis.filter {
+                apiName.isNotBlank() && it.name.equals(apiName, ignoreCase = true)
+            }.mapNotNull { it.sourcePlugin }.forEach { sourcePluginsToUnload.add(it) }
+        }
 
         val keysToRemove = matchedEntries.map { it.key }.toMutableSet()
         csMetadataRegistry.entries.filter { it.value.sourcePlugin in sourcePluginsToUnload }
@@ -1224,19 +1236,17 @@ object RuntimeBridge {
             csPathRegistry.remove(it)
         }
 
-        val removedCount = APIHolder.apis.count {
-            (apiName.isNotBlank() && it.name.equals(apiName, ignoreCase = true)) ||
-            (it.sourcePlugin != null && it.sourcePlugin in sourcePluginsToUnload)
+        fun matchesUnloadTarget(provider: com.lagradost.cloudstream3.MainAPI): Boolean {
+            if (hasExplicitPath) {
+                return provider.sourcePlugin == path
+            }
+            return (apiName.isNotBlank() && provider.name.equals(apiName, ignoreCase = true)) ||
+                (provider.sourcePlugin != null && provider.sourcePlugin in sourcePluginsToUnload)
         }
 
-        APIHolder.apis.removeIf {
-            (apiName.isNotBlank() && it.name.equals(apiName, ignoreCase = true)) ||
-            (it.sourcePlugin != null && it.sourcePlugin in sourcePluginsToUnload)
-        }
-        APIHolder.allProviders.removeIf {
-            (apiName.isNotBlank() && it.name.equals(apiName, ignoreCase = true)) ||
-            (it.sourcePlugin != null && it.sourcePlugin in sourcePluginsToUnload)
-        }
+        val removedCount = APIHolder.apis.count(::matchesUnloadTarget)
+        APIHolder.apis.removeIf(::matchesUnloadTarget)
+        APIHolder.allProviders.removeIf(::matchesUnloadTarget)
 
         sourcePluginsToUnload.forEach { sp ->
             PluginManager.unloadPlugin(sp)
@@ -1261,8 +1271,25 @@ object RuntimeBridge {
                 "version" to (provider.version ?: "1"),
                 "itemType" to 1,
                 "hasSettings" to provider.hasSettings,
+                "supportedTypes" to provider.supportedTypes,
             )
         }
+    }
+
+    private fun resolveCsProvider(
+        apiName: String,
+        sourcePlugin: String? = null,
+    ): com.lagradost.cloudstream3.MainAPI? {
+        if (!sourcePlugin.isNullOrBlank()) {
+            APIHolder.apis.find {
+                it.sourcePlugin == sourcePlugin && (
+                    it.name.equals(apiName, ignoreCase = true) ||
+                        it.javaClass.simpleName.equals(apiName, ignoreCase = true)
+                )
+            }?.let { return it }
+        }
+        return APIHolder.apis.find { it.name.equals(apiName, ignoreCase = true) }
+            ?: APIHolder.apis.find { it.javaClass.simpleName.equals(apiName, ignoreCase = true) }
     }
 
     fun resolveActivity(context: Context): Activity? {
@@ -1294,7 +1321,12 @@ object RuntimeBridge {
     }
 
     fun csOpenSettings(context: Context, pluginName: String): Boolean {
-        val meta = csMetadataRegistry[pluginName] ?: return false
+        val meta = csMetadataRegistry[pluginName]
+            ?: csMetadataRegistry.values.firstOrNull {
+                it.name.equals(pluginName, ignoreCase = true) ||
+                    it.internalName?.equals(pluginName, ignoreCase = true) == true
+            }
+            ?: return false
         val pluginInstance = PluginManager.plugins[meta.sourcePlugin]
         val plugin = pluginInstance as? com.lagradost.cloudstream3.plugins.Plugin ?: return false
         val openSettingsFn = plugin.openSettings ?: return false
@@ -1321,6 +1353,65 @@ object RuntimeBridge {
 
     @JvmStatic
     @JvmOverloads
+    fun csGetPopular(
+        context: Context,
+        apiName: String,
+        page: Int,
+        parameters: Map<String, Any?>? = null,
+    ): Map<String, Any?> {
+        val sourcePlugin = parameters?.get("sourcePlugin") as? String
+        val provider = resolveCsProvider(apiName, sourcePlugin)
+            ?: throw IllegalArgumentException("Provider '$apiName' not found")
+        return runBlocking {
+            com.weebverse.runtimehost.cloudstream.CloudStreamSourceMethods(provider).getPopular(page)
+        }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun csGetLatestUpdates(
+        context: Context,
+        apiName: String,
+        page: Int,
+        parameters: Map<String, Any?>? = null,
+    ): Map<String, Any?> {
+        val sourcePlugin = parameters?.get("sourcePlugin") as? String
+        val provider = resolveCsProvider(apiName, sourcePlugin)
+            ?: throw IllegalArgumentException("Provider '$apiName' not found")
+        return runBlocking {
+            com.weebverse.runtimehost.cloudstream.CloudStreamSourceMethods(provider).getLatestUpdates(page)
+        }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun csGetLoadUrl(
+        context: Context,
+        apiName: String,
+        syncName: String,
+        id: String,
+        sourcePlugin: String? = null,
+    ): Map<String, Any?> {
+        val provider = resolveCsProvider(apiName, sourcePlugin) ?: return mapOf("url" to null)
+        val mappedSync = when (syncName.trim().lowercase()) {
+            "imdb" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Imdb
+            "simkl" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Simkl
+            "trakt" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Trakt
+            "mal", "myanimelist" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.MyAnimeList
+            "anilist" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Anilist
+            "kitsu" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Kitsu
+            else -> return mapOf("url" to null)
+        }
+        val url = runBlocking {
+            if (provider.supportedSyncNames.contains(mappedSync) || provider.supportedSyncNames.isEmpty()) {
+                runCatching { provider.getLoadUrl(mappedSync, id) }.getOrNull()
+            } else {
+                null
+            }
+        }
+        return mapOf("url" to url)
+    }
+
     fun csSearch(
         context: Context,
         query: String,
@@ -1329,9 +1420,10 @@ object RuntimeBridge {
         parameters: Map<String, Any?>? = null,
     ): Map<String, Any?> {
         val token = parameters?.get("token") as? String
+        val sourcePlugin = parameters?.get("sourcePlugin") as? String
         val job = scope.async {
             if (apiName != null) {
-                val provider = APIHolder.apis.find { it.name.equals(apiName, ignoreCase = true) }
+                val provider = resolveCsProvider(apiName, sourcePlugin)
                     ?: throw IllegalArgumentException("Provider '$apiName' not found")
                 com.weebverse.runtimehost.cloudstream.CloudStreamSourceMethods(provider).search(query, page, throwOnError = true)
             } else {
@@ -1360,8 +1452,9 @@ object RuntimeBridge {
         parameters: Map<String, Any?>? = null,
     ): Map<String, Any?> {
         val token = parameters?.get("token") as? String
+        val sourcePlugin = parameters?.get("sourcePlugin") as? String
         val job = scope.async {
-            val provider = APIHolder.apis.find { it.name.equals(apiName, ignoreCase = true) }
+            val provider = resolveCsProvider(apiName, sourcePlugin)
                 ?: throw IllegalArgumentException("Provider '$apiName' not found")
             com.weebverse.runtimehost.cloudstream.CloudStreamSourceMethods(provider).getDetails(url)
         }
@@ -1382,8 +1475,9 @@ object RuntimeBridge {
         parameters: Map<String, Any?>? = null,
     ): List<Map<String, Any?>> {
         val token = parameters?.get("token") as? String
+        val sourcePlugin = parameters?.get("sourcePlugin") as? String
         val job = scope.async {
-            val provider = APIHolder.apis.find { it.name.equals(apiName, ignoreCase = true) }
+            val provider = resolveCsProvider(apiName, sourcePlugin)
                 ?: throw IllegalArgumentException("Provider '$apiName' not found")
             com.weebverse.runtimehost.cloudstream.CloudStreamSourceMethods(provider).loadLinks(url)
         }
@@ -1405,12 +1499,13 @@ object RuntimeBridge {
         parameters: Map<String, Any?>? = null,
     ) {
         val token = parameters?.get("token") as? String
+        val sourcePlugin = parameters?.get("sourcePlugin") as? String
         val extractionJob = kotlinx.coroutines.Job()
         if (token != null) activeRequests[token] = extractionJob
 
         try {
             runBlocking(extractionJob + kotlinx.coroutines.Dispatchers.IO) {
-                val provider = APIHolder.apis.find { it.name.equals(apiName, ignoreCase = true) }
+                val provider = resolveCsProvider(apiName, sourcePlugin)
                     ?: throw IllegalArgumentException("Provider '$apiName' not found")
                 
                 com.weebverse.runtimehost.cloudstream.CloudStreamSourceMethods(provider)

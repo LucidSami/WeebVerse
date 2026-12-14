@@ -260,6 +260,7 @@ object PackageTools {
                         !entry.isDirectory &&
                         (
                                 entry.name == "manifest.json" ||
+                                        entry.name == "plugins.manifest" ||
                                         entry.name.startsWith("assets/") ||
                                         entry.name.startsWith("res/") ||
                                         entry.name == "resources.arsc"

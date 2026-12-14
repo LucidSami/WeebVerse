@@ -77,7 +77,8 @@ class _PlayerControllerState extends State<PlayerController> {
       media,
       context.currentService(listen: false),
     ).getName;
-    var key = "${media.id}-${currentEpisode.episodeNumber}-$sourceName";
+    var epKey = media.episodeProgressKey(currentEpisode);
+    var key = "${media.id}-$epKey-$sourceName";
 
     videos = widget.player.widget.videos;
     source = widget.player.widget.source;
@@ -256,23 +257,25 @@ class _PlayerControllerState extends State<PlayerController> {
     final existingStamps = currentQuality.timeStamps ?? const <TimeStamp>[];
     timeStamps.value = List<TimeStamp>.from(existingStamps);
 
-    var stamps =
-        await AniSkip.getResult(
-          malId: media.idMAL,
-          episodeNumber: currentEpisode.episodeNumber.toInt(),
-          episodeLength: controller.maxTime.value.inSeconds,
-          useProxyForTimeStamps: false,
-        ) ??
-        [];
-    if (stamps.isNotEmpty) {
-      final mapped = stamps.map(
-        (e) => TimeStamp(
-          startTime: e.interval.startTime,
-          endTime: e.interval.endTime,
-          name: e.name,
-        ),
-      );
-      timeStamps.value = [...existingStamps, ...mapped];
+    if (!media.simkl) {
+      var stamps =
+          await AniSkip.getResult(
+            malId: media.idMAL,
+            episodeNumber: currentEpisode.episodeNumber.toInt(),
+            episodeLength: controller.maxTime.value.inSeconds,
+            useProxyForTimeStamps: false,
+          ) ??
+          [];
+      if (stamps.isNotEmpty) {
+        final mapped = stamps.map(
+          (e) => TimeStamp(
+            startTime: e.interval.startTime,
+            endTime: e.interval.endTime,
+            name: e.name,
+          ),
+        );
+        timeStamps.value = [...existingStamps, ...mapped];
+      }
     }
 
     _progressTimeSub?.cancel();
@@ -305,7 +308,8 @@ class _PlayerControllerState extends State<PlayerController> {
       media,
       context.currentService(listen: false),
     ).getName;
-    var key = "${media.id}-${currentEpisode.episodeNumber}-$sourceName";
+    var epKey = media.episodeProgressKey(currentEpisode);
+    var key = "${media.id}-$epKey-$sourceName";
     if (!force &&
         _lastSavedKey == key &&
         (currentProgress - _lastSavedProgressSec).abs() < 3) {

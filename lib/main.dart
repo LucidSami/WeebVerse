@@ -22,8 +22,8 @@ import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:rhttp/rhttp.dart';
 
+import 'Api/Simkl/SimklService.dart';
 import 'Api/TypeFactory.dart';
-import 'Theme/LanguageSwitcher.dart';
 import 'Functions/AppShortcuts.dart';
 import 'Functions/string_extensions.dart';
 import 'NetworkManager/NetworkBridge.dart';
@@ -242,10 +242,25 @@ void _handleDeepLink(Uri uri) {
   final scheme = uri.scheme.toLowerCase();
   if (scheme != 'cloudstreamrepo' && uri.host != "add-repo") return;
   bool isRepoAdded = false;
+  ItemType targetType = ItemType.anime;
+  if (scheme == 'cloudstreamrepo' && Get.context != null) {
+    try {
+      final active =
+          Provider.of<MediaServiceProvider>(Get.context!, listen: false)
+              .currentService;
+      if (active is SimklService) {
+        targetType = ItemType.movie;
+      }
+    } catch (_) {}
+  }
   final manager = Get.find<ExtensionManager>().managers;
   for (final handler in manager) {
     if (handler.schemes.contains(scheme)) {
-      handler.handleSchemes(uri);
+      if (scheme == 'cloudstreamrepo') {
+        handler.handleSchemeForType(uri, targetType);
+      } else {
+        handler.handleSchemes(uri);
+      }
       isRepoAdded = true;
       break;
     }
@@ -347,20 +362,19 @@ class MainScreenState extends State<MainScreen> {
       if (_selectedIndex.value < 0 || _selectedIndex.value >= navItems.length) {
         return const SizedBox();
       }
-      
-      final label = navItems[_selectedIndex.value].label.toUpperCase();
-      
-      if (label == getString.anime.toUpperCase()) {
-        return const AnimeScreen();
-      } else if (label == getString.home.toUpperCase()) {
-        return service.data.token.value.isNotEmpty
-            ? const HomeScreen()
-            : const LoginScreen();
-      } else if (label == getString.manga.toUpperCase()) {
-        return const MangaScreen();
+
+      switch (_selectedIndex.value) {
+        case 0:
+          return const AnimeScreen();
+        case 1:
+          return service.data.token.value.isNotEmpty
+              ? const HomeScreen()
+              : const LoginScreen();
+        case 2:
+          return const MangaScreen();
+        default:
+          return const SizedBox();
       }
-      
-      return const SizedBox();
     });
   }
 
