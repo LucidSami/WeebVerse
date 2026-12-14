@@ -80,22 +80,11 @@ class MalMutations extends Mutations {
         }
 
         ApiCacheManager.instance.invalidate('mal_home_page');
-        if (isAnime) {
-          ApiCacheManager.instance.invalidatePrefix('mal_anime_page');
-        } else {
-          ApiCacheManager.instance.invalidate('mal_manga_page');
-        }
+        ApiCacheManager.instance.invalidate(
+          isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
+        );
 
-        final homeRx = Refresh.activity[RefreshId.Mal.homePage];
-        if (homeRx != null) {
-          homeRx.value = true;
-          homeRx.refresh();
-        }
-        final mediaRx = Refresh.activity[media.id];
-        if (mediaRx != null) {
-          mediaRx.value = true;
-          mediaRx.refresh();
-        }
+        Refresh.trigger(media.id);
         snackString("Setting progress to $progress");
       } else {
         debugPrint("MAL setProgress failed with status ${response?.statusCode}: ${response?.body}");
@@ -174,16 +163,13 @@ class MalMutations extends Mutations {
       if (response != null && response.statusCode >= 200 && response.statusCode < 300) {
         media.userStatus = body["status"];
         ApiCacheManager.instance.invalidate('mal_home_page');
-        if (isAnime) {
-          ApiCacheManager.instance.invalidatePrefix('mal_anime_page');
-        } else {
-          ApiCacheManager.instance.invalidate('mal_manga_page');
-        }
-        Refresh.activity[RefreshId.Mal.homePage]?.value = true;
-        Refresh.activity[isAnime ? RefreshId.Mal.animePage : RefreshId.Mal.mangaPage]?.value = true;
-        Refresh.activity[media.id]?.value = true;
+        ApiCacheManager.instance.invalidate(
+          isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
+        );
+        Refresh.trigger(RefreshId.Mal.homePage);
+        Refresh.trigger(media.id);
         if (media.idMAL != null) {
-          Refresh.activity[media.idMAL!]?.value = true;
+          Refresh.trigger(media.idMAL!);
         }
         snackString("Saved to your list");
       } else {
@@ -222,17 +208,14 @@ class MalMutations extends Mutations {
         media.userRepeat = 0;
 
         ApiCacheManager.instance.invalidate('mal_home_page');
-        if (isAnime) {
-          ApiCacheManager.instance.invalidatePrefix('mal_anime_page');
-        } else {
-          ApiCacheManager.instance.invalidate('mal_manga_page');
-        }
+        ApiCacheManager.instance.invalidate(
+          isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
+        );
 
-        Refresh.activity[RefreshId.Mal.homePage]?.value = true;
-        Refresh.activity[isAnime ? RefreshId.Mal.animePage : RefreshId.Mal.mangaPage]?.value = true;
-        Refresh.activity[media.id]?.value = true;
+        Refresh.trigger(RefreshId.Mal.homePage);
+        Refresh.trigger(media.id);
         if (media.idMAL != null) {
-          Refresh.activity[media.idMAL!]?.value = true;
+          Refresh.trigger(media.idMAL!);
         }
         snackString("Removed ${media.mainName()} from your list");
       } else {

@@ -337,7 +337,11 @@ class WeebVerseRuntimeBridge {
         return false;
       }
     } else {
-      return await BridgeDispatcher().cancelRequest(token);
+      try {
+        return await BridgeDispatcher().cancelRequest(token);
+      } catch (_) {
+        return false;
+      }
     }
   }
 

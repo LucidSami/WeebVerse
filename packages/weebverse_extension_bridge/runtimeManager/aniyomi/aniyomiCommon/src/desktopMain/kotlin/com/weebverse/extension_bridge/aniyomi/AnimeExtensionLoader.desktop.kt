@@ -23,7 +23,10 @@ actual object AnimeExtensionLoader {
     private const val METADATA_HAS_CHANGELOG = "tachiyomi.animeextension.hasChangelog"
 
     const val LIB_VERSION_MIN = 12.0
-    const val LIB_VERSION_MAX = 16.0
+    const val LIB_VERSION_MAX = 17.0
+
+    private fun parseLibVersion(versionName: String): Double? =
+        Regex("""^(\d+)""").find(versionName.trim())?.groupValues?.get(1)?.toDoubleOrNull()
 
     @Synchronized  // two concurrent getInstalled* polls raced APK->jar conversion
     actual fun loadExtensions(path: String): Map<AnimeExtension.Installed, String> {
@@ -62,114 +65,117 @@ actual object AnimeExtensionLoader {
             "Not an anime extension: ${apkFile.name}"
         }
 
-        val iconDir = File(apkFile.parentFile, "icons")
+        try {
+            val iconDir = File(apkFile.parentFile, "icons")
 
-        val iconFile = PackageTools.extractIcon(
-            apkParser,
-            apkFile,
-            iconDir,
-            packageInfo.packageName
-        )
+            val iconFile = PackageTools.extractIcon(
+                apkParser,
+                apkFile,
+                iconDir,
+                packageInfo.packageName
+            )
 
-        val iconPath = iconFile?.absolutePath
+            val iconPath = iconFile?.absolutePath
 
-        val versionName = packageInfo.versionName!!
-        val versionCode = packageInfo.versionCode.toLong()
+            val versionName = packageInfo.versionName ?: error("Missing versionName for ${apkFile.name}")
+            val versionCode = packageInfo.versionCode.toLong()
 
-        val libVersion = versionName.substringBeforeLast('.').toDouble()
+            val libVersion = parseLibVersion(versionName)
+                ?: throw IllegalArgumentException("Invalid versionName: $versionName")
 
-        require(libVersion in LIB_VERSION_MIN..LIB_VERSION_MAX) {
-            "Unsupported lib version: $libVersion"
-        }
-
-        val meta = packageInfo.applicationInfo.metaData
-
-        val isNsfw = meta.getString(METADATA_NSFW) == "1"
-        val hasReadme = meta.getString(METADATA_HAS_README) == "1"
-        val hasChangelog = meta.getString(METADATA_HAS_CHANGELOG) == "1"
-
-        val baseClass = meta.getString(METADATA_SOURCE_CLASS)
-            ?: error("Missing source class")
-
-        val classNames = baseClass.split(";").map {
-            if (it.startsWith(".")) packageInfo.packageName + it else it
-        }
-
-        val jarDir = File(apkFile.parentFile, "jar")
-        if (!jarDir.exists()) jarDir.mkdirs()
-
-        val jarFile = File(jarDir, "${packageInfo.packageName}.jar")
-
-        val shouldBuildJar = when {
-            !jarFile.exists() -> true
-            apkFile.lastModified() > jarFile.lastModified() -> true
-            else -> false
-        }
-
-        if (shouldBuildJar) {
-            try {
-                PackageTools.dex2jar(apkPath, jarFile.absolutePath)
-                PackageTools.extractAssetsFromApk(apkPath, jarFile.absolutePath)
-                // The jar at this path may have been loaded before (e.g. the
-                // previous version of this extension) - drop the stale
-                // classloader so the rebuilt jar's classes are actually seen.
-                PackageTools.invalidateClassLoader(jarFile.absolutePath)
-            } catch (e: Exception) {
-                Logger.log("Failed to build jar for ${apkFile.name}: ${e.message}")
-                throw e
-            }
-        }
-
-        val sources = mutableListOf<AnimeSource>()
-
-        classNames.forEach { className ->
-            val result = when (
-                val instance = PackageTools.loadExtensionSources(
-                    jarFile.absolutePath,
-                    className
-                )
-            ) {
-                is AnimeSource -> listOf(instance)
-                is AnimeSourceFactory -> instance.createSources()
-                else -> error("Unknown source type: ${instance.javaClass}")
+            require(libVersion in LIB_VERSION_MIN..LIB_VERSION_MAX) {
+                "Unsupported lib version: $libVersion"
             }
 
-            sources += result
+            val meta = packageInfo.applicationInfo.metaData
+
+            val isNsfw = meta.getString(METADATA_NSFW) == "1"
+            val hasReadme = meta.getString(METADATA_HAS_README) == "1"
+            val hasChangelog = meta.getString(METADATA_HAS_CHANGELOG) == "1"
+
+            val baseClass = meta.getString(METADATA_SOURCE_CLASS)
+                ?: error("Missing source class")
+
+            val classNames = baseClass.split(";")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map {
+                    if (it.startsWith(".")) packageInfo.packageName + it else it
+                }
+
+            val jarDir = File(apkFile.parentFile, "jar")
+            if (!jarDir.exists()) jarDir.mkdirs()
+
+            val jarFile = File(jarDir, "${packageInfo.packageName}.jar")
+
+            val shouldBuildJar = when {
+                !jarFile.exists() -> true
+                apkFile.lastModified() > jarFile.lastModified() -> true
+                else -> false
+            }
+
+            if (shouldBuildJar) {
+                try {
+                    PackageTools.dex2jar(apkPath, jarFile.absolutePath)
+                    PackageTools.extractAssetsFromApk(apkPath, jarFile.absolutePath)
+                    PackageTools.invalidateClassLoader(jarFile.absolutePath)
+                } catch (e: Exception) {
+                    Logger.log("Failed to build jar for ${apkFile.name}: ${e.message}")
+                    throw e
+                }
+            }
+
+            val sources = mutableListOf<AnimeSource>()
+
+            classNames.forEach { className ->
+                val result = when (
+                    val instance = PackageTools.loadExtensionSources(
+                        jarFile.absolutePath,
+                        className
+                    )
+                ) {
+                    is AnimeSource -> listOf(instance)
+                    is AnimeSourceFactory -> instance.createSources()
+                    else -> error("Unknown source type: ${instance.javaClass}")
+                }
+
+                sources += result
+            }
+
+            val catalogueSources = sources.filterIsInstance<AnimeCatalogueSource>()
+            val langs = catalogueSources.map { it.lang }.toSet()
+
+            val lang = when (langs.size) {
+                0 -> ""
+                1 -> langs.first()
+                else -> "all"
+            }
+
+            val name =
+                packageInfo.applicationInfo.nonLocalizedLabel
+                    ?.toString()
+                    ?.substringAfter("Aniyomi: ")
+                    ?: packageInfo.packageName
+
+            return AnimeExtension.Installed(
+                name = name,
+                pkgName = packageInfo.packageName,
+                versionName = versionName,
+                versionCode = versionCode,
+                libVersion = libVersion,
+                lang = lang,
+                isNsfw = isNsfw,
+                hasReadme = hasReadme,
+                hasChangelog = hasChangelog,
+                sources = sources,
+                iconUrl = iconPath,
+                pkgFactory = meta.getString(METADATA_SOURCE_FACTORY),
+                isUnofficial = true,
+                isShared = false,
+            )
+        } finally {
+            runCatching { apkParser.close() }
         }
-
-        val catalogueSources = sources.filterIsInstance<AnimeCatalogueSource>()
-        val langs = catalogueSources.map { it.lang }.toSet()
-
-        val lang = when (langs.size) {
-            0 -> ""
-            1 -> langs.first()
-            else -> "all"
-        }
-
-        val name =
-            packageInfo.applicationInfo.nonLocalizedLabel
-                ?.toString()
-                ?.substringAfter("Aniyomi: ")
-                ?: packageInfo.packageName
-
-        apkParser.close()
-
-        return AnimeExtension.Installed(
-            name = name,
-            pkgName = packageInfo.packageName,
-            versionName = versionName,
-            versionCode = versionCode,
-            libVersion = libVersion,
-            lang = lang,
-            isNsfw = isNsfw,
-            hasReadme = hasReadme,
-            hasChangelog = hasChangelog,
-            sources = sources,
-            iconUrl = iconPath,
-            pkgFactory = meta.getString(METADATA_SOURCE_FACTORY),
-            isUnofficial = true,
-            isShared = false,
-        )
     }
 
 }

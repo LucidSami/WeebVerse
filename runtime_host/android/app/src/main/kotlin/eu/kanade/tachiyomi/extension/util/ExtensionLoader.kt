@@ -58,7 +58,7 @@ internal object ExtensionLoader {
     const val ANIME_LIB_VERSION_MIN = 12
     const val ANIME_LIB_VERSION_MAX = 17
     const val MANGA_LIB_VERSION_MIN = 1.2
-    const val MANGA_LIB_VERSION_MAX = 1.6
+    const val MANGA_LIB_VERSION_MAX = 1.7
     val PACKAGE_FLAGS = PackageManager.GET_CONFIGURATIONS or
             PackageManager.GET_META_DATA or
             @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES or
@@ -182,7 +182,7 @@ internal object ExtensionLoader {
         }
 
         // Validate lib version
-        val libVersion = versionName.substringBeforeLast('.').toDoubleOrNull()
+        val libVersion = Regex("""^(\d+)""").find(versionName.trim())?.groupValues?.get(1)?.toDoubleOrNull()
         if (libVersion == null || libVersion < ANIME_LIB_VERSION_MIN || libVersion > ANIME_LIB_VERSION_MAX) {
             Logger.log(
                 "Lib version is $libVersion, while only versions " +
@@ -281,7 +281,8 @@ internal object ExtensionLoader {
         }
 
         // Validate lib version
-        val libVersion = versionName.substringBeforeLast('.').toDoubleOrNull()
+        val libVersion = Regex("""^(\d+\.\d+)""").find(versionName.trim())?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: Regex("""^(\d+)""").find(versionName.trim())?.groupValues?.get(1)?.toDoubleOrNull()
         if (libVersion == null || libVersion < MANGA_LIB_VERSION_MIN || libVersion > MANGA_LIB_VERSION_MAX) {
             Logger.log(
                 "Lib version is $libVersion, while only versions " +

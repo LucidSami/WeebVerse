@@ -51,7 +51,7 @@ class CloudStreamExtensions extends Extension {
   static const platform = MethodChannel('cloudstreamExtensionBridge');
   final _client = MClient.init();
 
-  final _context = WeebVerseExtensionBridge.context;
+  BridgeContext get _context => WeebVerseExtensionBridge.context;
 
   Future<Directory> _getPluginDirectory() async {
     final appDir = await getApplicationDocumentsDirectory();
@@ -718,7 +718,7 @@ class CloudStreamExtensions extends Extension {
 
   @override
   void detectUpdates(List<Source> available, ItemType type) {
-    final installed = state(type).installed.value.cast<CSource>();
+    final installed = state(type).installed.value.cast<CSource>().toList();
     final availableList = available.cast<CSource>().toList();
 
     final repoMap = <String, CSource>{};

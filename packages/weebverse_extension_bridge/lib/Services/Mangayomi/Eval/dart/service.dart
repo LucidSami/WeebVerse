@@ -143,11 +143,21 @@ class DartExtensionService implements ExtensionService {
       hashCode: (p) => p.url.hashCode,
     );
 
-    for (final e in result as List) {
+    for (var e in result as List) {
       if (e == null) continue;
-      final page = e is String
-          ? PageUrl(e.toString().trim())
-          : PageUrl.fromJson((e as Map).toMapStringDynamic!);
+      if (e is BridgedInstance) {
+        e = e.nativeObject;
+      }
+      final PageUrl page;
+      if (e is PageUrl) {
+        page = e;
+      } else if (e is String) {
+        page = PageUrl(e.toString().trim());
+      } else if (e is Map) {
+        page = PageUrl.fromJson(e.toMapStringDynamic!);
+      } else {
+        continue;
+      }
       pages.add(page);
     }
 

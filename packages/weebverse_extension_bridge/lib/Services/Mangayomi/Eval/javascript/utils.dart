@@ -51,6 +51,12 @@ class JsUtils {
     runtime.onMessage('unpackJs', (dynamic args) {
       return JSPacker(args[0]).unpack() ?? "";
     });
+    runtime.onMessage('parseDates', (dynamic args) {
+      final list = args[0] is List ? args[0] as List : <dynamic>[args[0]];
+      final format = (args.length > 1 ? args[1] : '')?.toString() ?? '';
+      final locale = (args.length > 2 ? args[2] : '')?.toString() ?? '';
+      return MBridge.parseDates(list, format, locale);
+    });
     runtime.onMessage('evaluateJavascriptViaWebview', (dynamic args) async {
       final headersMap = (args[1] as Map?)?.toMapStringString ?? <String, String>{};
       final scriptsList = (args[2] as List?)?.map((e) => e.toString()).toList() ?? <String>[];
@@ -86,22 +92,28 @@ class JsUtils {
 
     runtime.evaluate('''
 console.log = function (message) {
-    if (typeof message === "object") {
+    if (message === undefined) message = "undefined";
+    else if (message === null) message = "null";
+    else if (typeof message === "object") {
          message = JSON.stringify(message);
-      }
-    sendMessage("log", JSON.stringify([message.toString()]));
+    }
+    sendMessage("log", JSON.stringify([String(message)]));
 };
 console.warn = function (message) {
-    if (typeof message === "object") {
+    if (message === undefined) message = "undefined";
+    else if (message === null) message = "null";
+    else if (typeof message === "object") {
          message = JSON.stringify(message);
-      }
-    sendMessage("log", JSON.stringify([message.toString()]));
+    }
+    sendMessage("log", JSON.stringify([String(message)]));
 };
 console.error = function (message) {
-    if (typeof message === "object") {
+    if (message === undefined) message = "undefined";
+    else if (message === null) message = "null";
+    else if (typeof message === "object") {
          message = JSON.stringify(message);
-      }
-    sendMessage("log", JSON.stringify([message.toString()]));
+    }
+    sendMessage("log", JSON.stringify([String(message)]));
 };
 String.prototype.substringAfter = function(pattern) {
     const startIndex = this.indexOf(pattern);
@@ -230,7 +242,10 @@ async function parseEpubChapter(bookName, url, headers, chapterTitle) {
         await File(p.join(tmpDirectory.path, ".nomedia")).create();
       }
     }
-    final file = File(p.join(tmpDirectory.path, "$bookName.epub"));
+    final safeBookName = (args[0] ?? 'book')
+        .toString()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '_');
+    final file = File(p.join(tmpDirectory.path, "$safeBookName.epub"));
     if (await file.exists()) {
       return await file.readAsBytes();
     }

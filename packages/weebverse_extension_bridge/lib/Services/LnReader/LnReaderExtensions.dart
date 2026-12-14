@@ -22,6 +22,7 @@ import 'Models/Source.dart';
 /// [LnReaderSourceMethods].
 class LnReaderExtensions extends Extension {
   static final _client = MClient.init();
+  final Map<String, Stream<double>> _installsInFlight = {};
 
   @override
   String get id => 'lnreader';
@@ -142,30 +143,44 @@ class LnReaderExtensions extends Extension {
 
   @override
   Stream<double> installSource(Source source) {
-    // No streamed download here - LNReader plugin sources are small JS
-    // modules, not a binary worth byte-progress.
-    return progressStream((_) async {
-      final s = source as LSource;
-      LnReaderSourceMethods.invalidate(s.id);
-      final type = s.itemType!;
+    final s = source as LSource;
+    final key = s.id ?? s.sourceCodeUrl ?? '';
+    if (key.isNotEmpty) {
+      final existing = _installsInFlight[key];
+      if (existing != null) return existing;
+    }
+
+    final stream = progressStream((_) async {
       try {
+        LnReaderSourceMethods.invalidate(s.id);
+        final type = s.itemType!;
         if (s.sourceCodeUrl == null) throw Exception("Missing plugin URL");
 
-        final res = await _client.get(Uri.parse(s.sourceCodeUrl!));
+        final res = await _client
+            .get(Uri.parse(s.sourceCodeUrl!))
+            .timeout(const Duration(seconds: 15));
         if (res.statusCode != 200) {
           throw Exception("Plugin download failed (${res.statusCode})");
         }
-        s.sourceCode = res.body;
 
+        String? customCss;
         if (s.customCssUrl != null && s.customCssUrl!.isNotEmpty) {
           try {
-            final css = await _client.get(Uri.parse(s.customCssUrl!));
-            if (css.statusCode == 200) s.customCss = css.body;
+            final css = await _client
+                .get(Uri.parse(s.customCssUrl!))
+                .timeout(const Duration(seconds: 15));
+            if (css.statusCode == 200) customCss = css.body;
           } catch (_) {}
         }
 
+        final installed = LSource.fromJson(s.toJson())
+          ..sourceCode = res.body
+          ..customCss = customCss ?? s.customCss
+          ..hasUpdate = false
+          ..versionLast = null;
+
         final list = _loadInstalled(type)..removeWhere((e) => e.id == s.id);
-        list.add(s);
+        list.add(installed);
         _saveInstalled(list, type);
         state(type).installed.value = List.unmodifiable(list);
 
@@ -175,8 +190,15 @@ class LnReaderExtensions extends Extension {
       } catch (e) {
         Logger.log("Install failed ${s.id}: $e");
         rethrow;
+      } finally {
+        if (key.isNotEmpty) _installsInFlight.remove(key);
       }
     });
+
+    if (key.isNotEmpty) {
+      _installsInFlight[key] = stream;
+    }
+    return stream;
   }
 
   @override
@@ -207,9 +229,14 @@ class LnReaderExtensions extends Extension {
       final s = source as LSource;
       LnReaderSourceMethods.invalidate(s.id);
       final type = s.itemType!;
-      if (s.sourceCodeUrl == null) throw Exception("Missing plugin URL");
+      final raw = state(type).rawAvailable.value;
+      final repoMatch = raw.whereType<LSource>().where((e) => e.id == s.id).firstOrNull;
+      final scriptUrl = repoMatch?.sourceCodeUrl ?? s.sourceCodeUrl;
+      if (scriptUrl == null) throw Exception("Missing plugin URL");
 
-      final res = await _client.get(Uri.parse(s.sourceCodeUrl!));
+      final res = await _client
+          .get(Uri.parse(scriptUrl))
+          .timeout(const Duration(seconds: 15));
       if (res.statusCode != 200) {
         throw Exception("Update download failed (${res.statusCode})");
       }
@@ -218,18 +245,22 @@ class LnReaderExtensions extends Extension {
       final i = list.indexWhere((e) => e.id == s.id);
       if (i == -1) return;
 
-      final raw = state(type).rawAvailable.value;
-      final repoMatch = raw.whereType<LSource>().where((e) => e.id == s.id).firstOrNull;
       final cssUrl = repoMatch?.customCssUrl ?? s.customCssUrl;
       String? updatedCss;
       if (cssUrl != null && cssUrl.isNotEmpty) {
         try {
-          final css = await _client.get(Uri.parse(cssUrl));
+          final css = await _client
+              .get(Uri.parse(cssUrl))
+              .timeout(const Duration(seconds: 15));
           if (css.statusCode == 200) updatedCss = css.body;
         } catch (_) {}
       }
 
       list[i] = list[i]
+        ..name = repoMatch?.name ?? list[i].name
+        ..baseUrl = repoMatch?.baseUrl ?? list[i].baseUrl
+        ..iconUrl = repoMatch?.iconUrl ?? list[i].iconUrl
+        ..sourceCodeUrl = scriptUrl
         ..sourceCode = res.body
         ..customCssUrl = cssUrl ?? list[i].customCssUrl
         ..customCss = updatedCss ?? list[i].customCss

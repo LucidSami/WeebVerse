@@ -51,8 +51,13 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         ExtensionLoader.loadExtensions(path ?: return "[]")
         return mapper.writeValueAsString(
             allProviders.map {
+                val loadedManifest = ExtensionLoader.plugins[it.sourcePlugin]?.manifest
+                val versionStr = loadedManifest?.version?.toString()
+                    ?.takeIf { v -> v.isNotBlank() && v != "null" }
+                    ?: "0"
                 mapOf(
                     "id" to it.name,
+                    "internalName" to (loadedManifest?.name ?: it.name),
                     "name" to it.name,
                     "lang" to it.lang,
                     "supportsLatest" to true,
@@ -60,7 +65,7 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
                     "baseUrl" to it.mainUrl,
                     "iconUrl" to "https://avatars.githubusercontent.com/u/110591699?s=48&v=4",
                     "itemType" to 1,
-                    "version" to ExtensionLoader.plugins[it.sourcePlugin]?.manifest?.version.toString()
+                    "version" to versionStr
                 )
             }
         )
@@ -72,7 +77,7 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         page: Int
     ): String {
         return mapper.writeValueAsString(
-            methods(sourceId).search("", page)
+            methods(sourceId).getPopular(page)
         )
     }
 
@@ -82,7 +87,7 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         page: Int
     ): String {
         return mapper.writeValueAsString(
-            methods(sourceId).search("", page)
+            methods(sourceId).getLatestUpdates(page)
         )
     }
 

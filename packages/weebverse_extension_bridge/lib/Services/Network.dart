@@ -14,14 +14,17 @@ class BridgeChannels {
   static bool _initialized = false;
 
   static Future<void> init() async {
-    if (_initialized || Platform.isIOS) return;
+    if (_initialized) return;
 
-    _initialized = true;
-
-    if (Platform.isAndroid) {
-      await _initAndroid();
-    } else {
-      await _initDesktop();
+    try {
+      if (Platform.isAndroid) {
+        await _initAndroid();
+      } else {
+        await _initDesktop();
+      }
+      _initialized = true;
+    } catch (e) {
+      Logger.log('BridgeChannels.init failed: $e');
     }
   }
 

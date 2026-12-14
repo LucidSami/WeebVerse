@@ -31,6 +31,8 @@ class _ReaderControllerState extends State<ReaderController> {
   late List<PageUrl> pages;
   late DEpisode currentChapter;
 
+  Worker? _currentPageWorker;
+
   @override
   void initState() {
     super.initState();
@@ -58,13 +60,14 @@ class _ReaderControllerState extends State<ReaderController> {
       }
     });
 
-    ever(widget.reader.currentPage, (int page) {
+    _currentPageWorker = ever(widget.reader.currentPage, (int page) {
       saveCustomData("$key-current", page);
     });
   }
 
   @override
   void dispose() {
+    _currentPageWorker?.dispose();
     super.dispose();
   }
 

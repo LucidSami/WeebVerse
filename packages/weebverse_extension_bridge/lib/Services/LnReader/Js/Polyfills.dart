@@ -47,14 +47,23 @@ if (typeof TextEncoder === 'undefined') {
   globalThis.TextEncoder = class TextEncoder {
     encode(str) {
       var arr = [];
+      str = String(str ?? "");
       for (var i = 0; i < str.length; i++) {
-        var c = str.charCodeAt(i);
-        if (c < 128) {
-          arr.push(c);
-        } else if (c < 2048) {
-          arr.push((c >> 6) | 192, (c & 63) | 128);
+        var cp = str.codePointAt(i);
+        if (cp > 0xffff) i++;
+        if (cp < 0x80) {
+          arr.push(cp);
+        } else if (cp < 0x800) {
+          arr.push((cp >> 6) | 0xc0, (cp & 0x3f) | 0x80);
+        } else if (cp < 0x10000) {
+          arr.push((cp >> 12) | 0xe0, ((cp >> 6) & 0x3f) | 0x80, (cp & 0x3f) | 0x80);
         } else {
-          arr.push((c >> 12) | 224, ((c >> 6) & 63) | 128, (c & 63) | 128);
+          arr.push(
+            (cp >> 18) | 0xf0,
+            ((cp >> 12) & 0x3f) | 0x80,
+            ((cp >> 6) & 0x3f) | 0x80,
+            (cp & 0x3f) | 0x80
+          );
         }
       }
       return new Uint8Array(arr);
@@ -75,8 +84,11 @@ if (typeof TextDecoder === 'undefined') {
           out += String.fromCharCode(c);
         } else if (c > 191 && c < 224) {
           out += String.fromCharCode(((c & 31) << 6) | (arr[i++] & 63));
-        } else {
+        } else if (c > 223 && c < 240) {
           out += String.fromCharCode(((c & 15) << 12) | ((arr[i++] & 63) << 6) | (arr[i++] & 63));
+        } else {
+          var cp = ((c & 7) << 18) | ((arr[i++] & 63) << 12) | ((arr[i++] & 63) << 6) | (arr[i++] & 63);
+          out += String.fromCodePoint(cp);
         }
       }
       return out;
@@ -109,43 +121,93 @@ FormData.prototype.toJSON = function() {
 globalThis.FormData = FormData;
 
 function URLSearchParams(init) {
-  this._params = {};
+  this._entries = [];
   if (typeof init === "string") {
-    init.replace(/^\\?/, "").split("&").forEach(function(p) {
-      var kv = p.split("=");
-      if (kv[0]) this._params[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || "");
+    var trimmed = init.replace(/^\\?/, "");
+    if (trimmed) {
+      trimmed.split("&").forEach(function(p) {
+        if (!p) return;
+        var eq = p.indexOf("=");
+        var k = eq === -1 ? p : p.slice(0, eq);
+        var v = eq === -1 ? "" : p.slice(eq + 1);
+        this._entries.push([
+          decodeURIComponent(k.replace(/\\+/g, " ")),
+          decodeURIComponent(v.replace(/\\+/g, " "))
+        ]);
+      }.bind(this));
+    }
+  } else if (Array.isArray(init)) {
+    init.forEach(function(pair) {
+      if (pair && pair.length >= 2) {
+        this._entries.push([String(pair[0]), String(pair[1])]);
+      }
     }.bind(this));
   } else if (init && typeof init === "object") {
     for (var key in init) {
       if (init.hasOwnProperty(key) && init[key] !== undefined && init[key] !== null) {
-        this._params[key] = String(init[key]);
+        this._entries.push([String(key), String(init[key])]);
       }
     }
   }
 }
-URLSearchParams.prototype.append = function(k, v) { this._params[k] = String(v); };
-URLSearchParams.prototype.get = function(k) { return this._params.hasOwnProperty(k) ? this._params[k] : null; };
-URLSearchParams.prototype.set = function(k, v) { this._params[k] = String(v); };
-URLSearchParams.prototype.delete = function(k) { delete this._params[k]; };
-URLSearchParams.prototype.has = function(k) { return this._params.hasOwnProperty(k); };
-URLSearchParams.prototype.getAll = function(k) { return this.has(k) ? [this.get(k)] : []; };
-URLSearchParams.prototype.keys = function() { return Object.keys(this._params); };
-URLSearchParams.prototype.values = function() { return Object.values(this._params); };
-URLSearchParams.prototype.entries = function() {
-  var self = this;
-  return Object.keys(this._params).map(function(k) { return [k, self._params[k]]; });
+URLSearchParams.prototype.append = function(k, v) {
+  this._entries.push([String(k), String(v)]);
 };
-URLSearchParams.prototype.forEach = function(callback, thisArg) {
-  for (var k in this._params) {
-    if (this._params.hasOwnProperty(k)) {
-      callback.call(thisArg, this._params[k], k, this);
+URLSearchParams.prototype.get = function(k) {
+  var key = String(k);
+  for (var i = 0; i < this._entries.length; i++) {
+    if (this._entries[i][0] === key) return this._entries[i][1];
+  }
+  return null;
+};
+URLSearchParams.prototype.set = function(k, v) {
+  var key = String(k);
+  var val = String(v);
+  var replaced = false;
+  var next = [];
+  for (var i = 0; i < this._entries.length; i++) {
+    if (this._entries[i][0] === key) {
+      if (!replaced) {
+        next.push([key, val]);
+        replaced = true;
+      }
+    } else {
+      next.push(this._entries[i]);
     }
   }
+  if (!replaced) next.push([key, val]);
+  this._entries = next;
+};
+URLSearchParams.prototype.delete = function(k) {
+  var key = String(k);
+  this._entries = this._entries.filter(function(e) { return e[0] !== key; });
+};
+URLSearchParams.prototype.has = function(k) {
+  var key = String(k);
+  return this._entries.some(function(e) { return e[0] === key; });
+};
+URLSearchParams.prototype.getAll = function(k) {
+  var key = String(k);
+  return this._entries.filter(function(e) { return e[0] === key; }).map(function(e) { return e[1]; });
+};
+URLSearchParams.prototype.keys = function() {
+  return this._entries.map(function(e) { return e[0]; });
+};
+URLSearchParams.prototype.values = function() {
+  return this._entries.map(function(e) { return e[1]; });
+};
+URLSearchParams.prototype.entries = function() {
+  return this._entries.map(function(e) { return [e[0], e[1]]; });
+};
+URLSearchParams.prototype.forEach = function(callback, thisArg) {
+  this._entries.forEach(function(e) {
+    callback.call(thisArg, e[1], e[0], this);
+  }.bind(this));
 };
 URLSearchParams.prototype.toString = function() {
-  return Object.keys(this._params).map(function(k) {
-    return encodeURIComponent(k) + "=" + encodeURIComponent(this._params[k]);
-  }.bind(this)).join("&");
+  return this._entries.map(function(e) {
+    return encodeURIComponent(e[0]) + "=" + encodeURIComponent(e[1]);
+  }).join("&");
 };
 URLSearchParams.prototype.toJSON = function() {
   return this.toString();

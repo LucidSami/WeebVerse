@@ -139,20 +139,24 @@ class AniyomiDesktopExtensions extends Extension
         useCustomPath: true,
       );
 
-      final result = await jni.call<List<Map<String, dynamic>>>(method, {
-        "path": dir!.path,
-      });
+      final result = await jni.call<List<Map<String, dynamic>>>(
+        method,
+        {"path": dir!.path},
+        true,
+      );
 
       final sources = result
           .map((e) => AdSource.fromJson(e))
           .where((s) => s.itemType == type);
 
       final deduped = _dedupeById(sources);
-      await _pruneObsoletePackageFiles(dir, deduped);
+      if (deduped.isNotEmpty) {
+        await _pruneObsoletePackageFiles(dir, deduped);
+      }
       return deduped;
     } catch (e, s) {
       Logger.log("Desktop loadInstalled error: $e\n$s");
-      return [];
+      return state(type).installed.value;
     }
   }
 
@@ -178,7 +182,8 @@ class AniyomiDesktopExtensions extends Extension
 
     await for (final entry in dir.list()) {
       if (entry is! File || p.extension(entry.path) != '.apk') continue;
-      if (keep.contains(p.basename(entry.path))) continue;
+      final baseName = p.basename(entry.path);
+      if (keep.contains(baseName) || isPackageFileInFlight(baseName)) continue;
 
       try {
         await entry.delete();
@@ -227,7 +232,12 @@ class AniyomiDesktopExtensions extends Extension
   Set<String> get schemes => {"aniyomi", "tachiyomi"};
 
   @override
-  void handleSchemes(Uri uri) {}
+  void handleSchemes(Uri uri) {
+    final url = uri.queryParameters["url"];
+    if (url != null && url.isNotEmpty) {
+      addRepo(url, uri.scheme == "aniyomi" ? ItemType.anime : ItemType.manga);
+    }
+  }
 
   @override
   List<ExtensionSetting> settings(context) => [];
@@ -239,6 +249,7 @@ class AniyomiDesktopExtensions extends Extension
     args.$3,
     prefixes: const {
       'Aniyomi: ': ItemType.anime,
+      'AniZen: ': ItemType.anime,
       'Tachiyomi: ': ItemType.manga,
     },
     factory: _sourceFromEntry,
@@ -257,6 +268,7 @@ class AniyomiDesktopExtensions extends Extension
     iconUrl: e.iconUrl,
     apkUrlOverride: e.apkUrl,
     jarUrl: e.jarUrl,
+    managerId: 'aniyomi_desktop',
   );
 }
 

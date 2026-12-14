@@ -188,18 +188,21 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     }
                 }.distinctBy { "${it["url"]}|${it["scanlator"]}" }
             }
-            is MovieLoadResponse -> listOf(
-                mapOf(
+            is MovieLoadResponse -> {
+                val movieTopLevel = mapOf(
                     "name" to res.name,
-                    "url" to res.dataUrl,  
+                    "url" to res.dataUrl,
                     "episodeNumber" to 1.0,
                     "thumbnail" to res.posterUrl,
                     "description" to null,
                     "dateUpload" to null,
                     "scanlator" to null,
                     "filler" to false,
-                ).withExtraData(res.toRawMap()!!, setOf("name", "dataUrl", "posterUrl"))
-            )
+                )
+                listOf(
+                    res.withExtraData(movieTopLevel, setOf("name", "dataUrl", "posterUrl"))
+                )
+            }
             else -> emptyList()
         }
 

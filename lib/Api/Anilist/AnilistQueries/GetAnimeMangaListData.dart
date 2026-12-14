@@ -3,9 +3,6 @@ part of '../AnilistQueries.dart';
 extension on AnilistQueries {
   Future<Map<String, List<Media>>> _getAnimeList({bool force = false}) async {
     final cacheKey = AnilistQueries.animePageCacheKey;
-    if (force) {
-      ApiCacheManager.instance.invalidatePrefix('anilist_anime_page');
-    }
     final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(cacheKey);
     Map<String, List<Media>>? cachedMap;
     if (cached != null) {
@@ -57,9 +54,6 @@ extension on AnilistQueries {
 
   Future<Map<String, List<Media>>> _getMangaList({bool force = false}) async {
     final cacheKey = AnilistQueries.mangaPageCacheKey;
-    if (force) {
-      ApiCacheManager.instance.invalidatePrefix('anilist_manga_page');
-    }
     final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(cacheKey);
     Map<String, List<Media>>? cachedMap;
     if (cached != null) {

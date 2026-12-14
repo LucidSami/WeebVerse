@@ -144,10 +144,8 @@ class AnilistController extends BaseServiceData {
 
     query?.getGenresAndTags();
     if (token.isNotEmpty &&
-        (!isInitialized.value ||
-            episodesWatched == null ||
-            bg.value.isEmpty)) {
-      query?.getUserData(force: episodesWatched == null || bg.value.isEmpty);
+        (!isInitialized.value || episodesWatched == null)) {
+      query?.getUserData(force: episodesWatched == null);
     }
 
     return token.isNotEmpty;
@@ -193,6 +191,7 @@ class AnilistController extends BaseServiceData {
   }
 
   final AnilistRateLimiter rateLimiter = AnilistRateLimiter();
+  final Map<String, Future<dynamic>> _inFlightQueries = {};
   static DateTime _lastToastTime = DateTime.fromMillisecondsSinceEpoch(0);
 
   static void _showThrottledToast(String message) {
@@ -209,10 +208,47 @@ class AnilistController extends BaseServiceData {
     bool force = false,
     bool useToken = true,
     bool show = true,
+    AnilistPriority priority = AnilistPriority.normal,
+  }) async {
+    final trimmed = query.trim();
+    final isMutation = trimmed.startsWith('mutation');
+    final dedupKey = isMutation || force
+        ? null
+        : '$T|$useToken|$trimmed|$variables';
+
+    if (dedupKey != null && _inFlightQueries.containsKey(dedupKey)) {
+      return await (_inFlightQueries[dedupKey] as Future<T?>);
+    }
+
+    final future = _executeQueryInternal<T>(
+      trimmed,
+      variables: variables,
+      useToken: useToken,
+      show: show,
+      priority: isMutation ? AnilistPriority.high : priority,
+    );
+
+    if (dedupKey != null) {
+      _inFlightQueries[dedupKey] = future;
+      try {
+        return await future;
+      } finally {
+        _inFlightQueries.remove(dedupKey);
+      }
+    }
+    return await future;
+  }
+
+  Future<T?> _executeQueryInternal<T>(
+    String query, {
+    required String variables,
+    required bool useToken,
+    required bool show,
+    required AnilistPriority priority,
   }) async {
     for (int attempt = 1; attempt <= 3; attempt++) {
       try {
-        await rateLimiter.waitForSlot();
+        await rateLimiter.waitForSlot(priority: priority);
 
         final headers = {
           'Content-Type': 'application/json; charset=UTF-8',
@@ -224,14 +260,26 @@ class AnilistController extends BaseServiceData {
         final response = await Get.find<NetworkManager>().compatibleClient.post(
           Uri.parse("https://graphql.anilist.co/"),
           headers: headers,
-          body: jsonEncode({"query": query.trim(), "variables": variables}),
+          body: jsonEncode({"query": query, "variables": variables}),
         );
 
         // Update dynamic rate limit spacing based on response headers
         final remainingHeader = response.headers['x-ratelimit-remaining'] ?? response.headers['X-RateLimit-Remaining'];
+        final limitHeader = response.headers['x-ratelimit-limit'] ?? response.headers['X-RateLimit-Limit'];
         final remaining = int.tryParse(remainingHeader ?? '');
-        if (remaining != null) {
-          rateLimiter.updateRemaining(remaining);
+        final limit = int.tryParse(limitHeader ?? '');
+        if (remaining != null || limit != null) {
+          rateLimiter.updateRemaining(remaining ?? 30, limit: limit);
+        }
+        if (remaining != null && remaining <= 1 && response.statusCode != 429) {
+          final resetHeader = response.headers['x-ratelimit-reset'] ?? response.headers['X-RateLimit-Reset'];
+          final resetTimestamp = int.tryParse(resetHeader ?? '');
+          final currentEpochSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          if (resetTimestamp != null && resetTimestamp > currentEpochSec) {
+            rateLimiter.setCooldown(
+              DateTime.fromMillisecondsSinceEpoch(resetTimestamp * 1000),
+            );
+          }
         }
 
         if (response.statusCode == 429) {
@@ -284,27 +332,51 @@ class AnilistController extends BaseServiceData {
   }
 }
 
+enum AnilistPriority { high, normal, low }
+
 class AnilistRateLimiter {
-  static const int maxRequestsPerMinute = 80; // AniList hard limit is 90/min
+  static const int maxRequestsPerMinute = 26; // Safe margin under AniList's degraded 30/min limit
+  int _effectiveMaxPerMinute = maxRequestsPerMinute;
   int minIntervalMs = 250;
   DateTime _lastRequestTime = DateTime.fromMillisecondsSinceEpoch(0);
-  final List<Completer<void>> _waitQueue = [];
+  final List<Completer<void>> _highQueue = [];
+  final List<Completer<void>> _normalQueue = [];
+  final List<Completer<void>> _lowQueue = [];
   final List<DateTime> _requestTimestamps = [];
   bool _isProcessing = false;
   DateTime? _cooldownUntil;
 
-  Future<void> waitForSlot() async {
+  int get effectiveMaxPerMinute => _effectiveMaxPerMinute;
+
+  Future<void> waitForSlot({
+    AnilistPriority priority = AnilistPriority.normal,
+  }) async {
     final completer = Completer<void>();
-    _waitQueue.add(completer);
+    switch (priority) {
+      case AnilistPriority.high:
+        _highQueue.add(completer);
+        break;
+      case AnilistPriority.normal:
+        _normalQueue.add(completer);
+        break;
+      case AnilistPriority.low:
+        _lowQueue.add(completer);
+        break;
+    }
     _processQueue();
     return completer.future;
   }
 
   void setCooldown(DateTime until) {
-    _cooldownUntil = until;
+    if (_cooldownUntil == null || until.isAfter(_cooldownUntil!)) {
+      _cooldownUntil = until;
+    }
   }
 
-  void updateRemaining(int remaining) {
+  void updateRemaining(int remaining, {int? limit}) {
+    if (limit != null && limit > 0) {
+      _effectiveMaxPerMinute = (limit - 4).clamp(15, 80);
+    }
     if (remaining < 3) {
       minIntervalMs = 2500;
     } else if (remaining < 8) {
@@ -318,50 +390,63 @@ class AnilistRateLimiter {
     }
   }
 
+  bool get _hasPending =>
+      _highQueue.isNotEmpty || _normalQueue.isNotEmpty || _lowQueue.isNotEmpty;
+
+  Completer<void> _dequeueNext() {
+    if (_highQueue.isNotEmpty) return _highQueue.removeAt(0);
+    if (_normalQueue.isNotEmpty) return _normalQueue.removeAt(0);
+    return _lowQueue.removeAt(0);
+  }
+
   void _processQueue() async {
     if (_isProcessing) return;
     _isProcessing = true;
-    while (_waitQueue.isNotEmpty) {
-      // Respect 429 cooldown if set
-      if (_cooldownUntil != null) {
+    try {
+      while (_hasPending) {
+        // Respect 429 cooldown monotonically even if extended while sleeping
+        while (_cooldownUntil != null) {
+          final now = DateTime.now();
+          if (_cooldownUntil!.isAfter(now)) {
+            final wait = _cooldownUntil!.difference(now) + const Duration(milliseconds: 200);
+            await Future.delayed(wait);
+          } else {
+            _cooldownUntil = null;
+          }
+        }
+
         final now = DateTime.now();
-        if (_cooldownUntil!.isAfter(now)) {
-          final wait = _cooldownUntil!.difference(now) + const Duration(milliseconds: 200);
-          await Future.delayed(wait);
+        _requestTimestamps.removeWhere((t) => now.difference(t).inSeconds >= 60);
+
+        if (_requestTimestamps.length >= _effectiveMaxPerMinute) {
+          final oldest = _requestTimestamps.first;
+          final waitDuration = const Duration(seconds: 60) - now.difference(oldest) + const Duration(milliseconds: 100);
+          if (waitDuration > Duration.zero) {
+            debugPrint("AnilistRateLimiter: Sliding window limit reached, waiting ${waitDuration.inMilliseconds}ms");
+            await Future.delayed(waitDuration);
+          }
+          final afterWait = DateTime.now();
+          _requestTimestamps.removeWhere((t) => afterWait.difference(t).inSeconds >= 60);
         }
-        _cooldownUntil = null;
-      }
 
-      final now = DateTime.now();
-      _requestTimestamps.removeWhere((t) => now.difference(t).inSeconds >= 60);
-
-      if (_requestTimestamps.length >= maxRequestsPerMinute) {
-        final oldest = _requestTimestamps.first;
-        final waitDuration = const Duration(seconds: 60) - now.difference(oldest) + const Duration(milliseconds: 100);
-        if (waitDuration > Duration.zero) {
-          debugPrint("AnilistRateLimiter: Sliding window limit reached, waiting ${waitDuration.inMilliseconds}ms");
-          await Future.delayed(waitDuration);
+        final elapsed = DateTime.now().difference(_lastRequestTime).inMilliseconds;
+        if (elapsed < minIntervalMs) {
+          await Future.delayed(Duration(milliseconds: minIntervalMs - elapsed));
         }
-        final afterWait = DateTime.now();
-        _requestTimestamps.removeWhere((t) => afterWait.difference(t).inSeconds >= 60);
-      }
 
-      final elapsed = DateTime.now().difference(_lastRequestTime).inMilliseconds;
-      if (elapsed < minIntervalMs) {
-        await Future.delayed(Duration(milliseconds: minIntervalMs - elapsed));
+        _lastRequestTime = DateTime.now();
+        _requestTimestamps.add(_lastRequestTime);
+        final next = _dequeueNext();
+        if (!next.isCompleted) next.complete();
       }
-
-      _lastRequestTime = DateTime.now();
-      _requestTimestamps.add(DateTime.now());
-      final next = _waitQueue.removeAt(0);
-      if (!next.isCompleted) next.complete();
+    } finally {
+      _isProcessing = false;
     }
-    _isProcessing = false;
   }
 
   int get remainingRequests {
     final now = DateTime.now();
     _requestTimestamps.removeWhere((t) => now.difference(t).inSeconds >= 60);
-    return (maxRequestsPerMinute - _requestTimestamps.length).clamp(0, maxRequestsPerMinute);
+    return (_effectiveMaxPerMinute - _requestTimestamps.length).clamp(0, _effectiveMaxPerMinute);
   }
 }

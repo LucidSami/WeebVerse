@@ -182,7 +182,7 @@ var extension = pluginInstance;
           ),
         )
         .toList();
-    return MPages(list: items, hasNextPage: true);
+    return MPages(list: items, hasNextPage: items.isNotEmpty);
   }
 
   @override
@@ -201,7 +201,7 @@ var extension = pluginInstance;
           ),
         )
         .toList();
-    return MPages(list: items, hasNextPage: true);
+    return MPages(list: items, hasNextPage: items.isNotEmpty);
   }
 
   @override
@@ -377,13 +377,26 @@ var extension = pluginInstance;
 
   @override
   List<SourcePreference> getSourcePreferences() {
-    return _extensionCall(
-      'pluginSettings',
-      [],
-    )
-        .map((e) => SourcePreference.fromJson(Map<String, dynamic>.from(e))
-          ..sourceId = extractSourceId(source.id!))
-        .toList();
+    final raw = _extensionCall<dynamic>('pluginSettings', null);
+    final int sid = extractSourceId(source.id ?? '');
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map((e) => SourcePreference.fromJson(Map<String, dynamic>.from(e))
+            ..sourceId = sid)
+          .toList();
+    }
+    if (raw is Map) {
+      return raw.entries
+          .where((e) => e.value is Map)
+          .map((e) {
+            final map = Map<String, dynamic>.from(e.value as Map);
+            map.putIfAbsent('key', () => e.key.toString());
+            return SourcePreference.fromJson(map)..sourceId = sid;
+          })
+          .toList();
+    }
+    return [];
   }
 
   T _extensionCall<T>(String call, T def) {

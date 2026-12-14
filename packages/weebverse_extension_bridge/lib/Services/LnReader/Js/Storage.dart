@@ -34,8 +34,18 @@ class JsStorage {
     runtime.onMessage('storage_get', (dynamic args) {
       final key = args[0] as String;
       final raw = args.length > 1 && args[1] == true;
-      final entry = _load()[key];
+      final map = _load();
+      final entry = map[key];
       if (entry == null) return null;
+      if (entry is Map) {
+        final exp = entry['expires'];
+        final expMs = exp is num ? exp.toInt() : int.tryParse(exp?.toString() ?? '');
+        if (expMs != null && DateTime.now().millisecondsSinceEpoch > expMs) {
+          map.remove(key);
+          _save(map);
+          return null;
+        }
+      }
       if (raw) return entry;
       return (entry is Map && entry.containsKey('value'))
           ? entry['value']

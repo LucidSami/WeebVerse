@@ -1039,7 +1039,11 @@ class InfoPageState extends State<InfoPage> {
   Widget _buildMalScoreRow(Media mediaData) {
     final malId = mediaData.idMAL;
     if (malId == null || malId <= 0) return const SizedBox.shrink();
-    final isAnime = mediaData.anime != null;
+    final isAnime = mediaData.anime != null ||
+        (mediaData.manga == null &&
+            mediaData.format?.toLowerCase() != 'manga' &&
+            mediaData.format?.toLowerCase() != 'novel' &&
+            mediaData.format?.toLowerCase() != 'one_shot');
 
     // Trigger fetch if not cached (high priority for primary media)
     MalScoreService().fetchMalScore(malId, isAnime: isAnime, isPrimary: true);
@@ -1068,6 +1072,7 @@ class InfoPageState extends State<InfoPage> {
             child: ValueListenableBuilder<double?>(
               valueListenable: MalScoreService().getScoreNotifier(
                 malId,
+                isAnime: isAnime,
                 initialScore: mediaData.malScore,
               ),
               builder: (context, malScore, _) {
@@ -1098,9 +1103,14 @@ class InfoPageState extends State<InfoPage> {
   Widget _buildAnilistScoreRow(Media mediaData) {
     final malId = mediaData.idMAL ?? mediaData.id;
     if (malId <= 0) return const SizedBox.shrink();
+    final isAnime = mediaData.anime != null ||
+        (mediaData.manga == null &&
+            mediaData.format?.toLowerCase() != 'manga' &&
+            mediaData.format?.toLowerCase() != 'novel' &&
+            mediaData.format?.toLowerCase() != 'one_shot');
 
     // Trigger batch fetch if not cached
-    MalScoreService().fetchAnilistScore(malId);
+    MalScoreService().fetchAnilistScore(malId, isAnime: isAnime);
 
     final theme = Theme.of(context).colorScheme;
 
@@ -1124,7 +1134,10 @@ class InfoPageState extends State<InfoPage> {
           Expanded(
             flex: 2,
             child: ValueListenableBuilder<double?>(
-              valueListenable: MalScoreService().getAnilistScoreNotifier(malId),
+              valueListenable: MalScoreService().getAnilistScoreNotifier(
+                malId,
+                isAnime: isAnime,
+              ),
               builder: (context, anilistScore, _) {
                 final display = (anilistScore != null && anilistScore > 0)
                     ? '${anilistScore.toStringAsFixed(1)} / 10'

@@ -127,7 +127,7 @@ public class CustomContext extends AppCompatActivity {
 
     @Override
     public Looper getMainLooper() {
-        return null;
+        return Looper.getMainLooper();
     }
 
     @Override
@@ -152,17 +152,17 @@ public class CustomContext extends AppCompatActivity {
 
     @Override
     public String getPackageName() {
-        return null;
+        return "com.weebverse.app";
     }
 
     @Override
     public String getBasePackageName() {
-        return null;
+        return "com.weebverse.app";
     }
 
     @Override
     public String getOpPackageName() {
-        return null;
+        return "com.weebverse.app";
     }
 
     @Override

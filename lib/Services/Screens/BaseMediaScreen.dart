@@ -23,36 +23,57 @@ abstract class BaseMediaScreen extends GetxController {
   Future<void> loadAll({bool force = false});
 
   Future<void>? loadNextPage() => null;
-  Future<void> refreshData({bool force = false}) async {
-    if (!running.value) {
-      // If a previous load is in progress, wait up to 4 seconds for it to complete
-      int waitMs = 0;
-      while (!running.value && waitMs < 4000) {
-        await Future.delayed(const Duration(milliseconds: 100));
-        waitMs += 100;
-      }
-      if (!running.value) {
-        // Force recovery if previous load was stuck
-        debugPrint("BaseMediaScreen: Forcing recovery from stuck load for refreshID: $refreshID");
+  Future<void>? _activeLoadFuture;
+  bool _pendingReload = false;
+  bool _pendingForce = false;
+  DateTime _lastLoadFinishedAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  Future<void> refreshData({bool force = false, bool fromSignal = false}) async {
+    if (_activeLoadFuture != null) {
+      // Coalesce concurrent triggers into at most one trailing reload instead of stacking loops.
+      _pendingReload = true;
+      _pendingForce = _pendingForce || force;
+      await _activeLoadFuture;
+      return;
+    }
+
+    if (fromSignal &&
+        DateTime.now().difference(_lastLoadFinishedAt).inMilliseconds < 3000) {
+      Refresh.activity[refreshID]?.value = false;
+      return;
+    }
+
+    _activeLoadFuture = _runLoadLoop(force);
+    try {
+      await _activeLoadFuture;
+    } finally {
+      _activeLoadFuture = null;
+    }
+  }
+
+  Future<void> _runLoadLoop(bool initialForce) async {
+    bool nextForce = initialForce;
+    while (true) {
+      _pendingReload = false;
+      _pendingForce = false;
+      running.value = false;
+      try {
+        await loadAll(force: nextForce).timeout(const Duration(seconds: 30), onTimeout: () {
+          debugPrint("loadAll timed out for refreshID: $refreshID");
+        });
+      } catch (e, s) {
+        debugPrint("Error in loadAll (refreshID: $refreshID): $e\n$s");
+      } finally {
+        initialLoad = true;
+        _lastLoadFinishedAt = DateTime.now();
+        final live = Refresh.activity[refreshID];
+        if (live != null && !_pendingReload) {
+          live.value = false;
+        }
         running.value = true;
       }
-      // If this was not a user-initiated forced refresh, previous load suffices
-      if (!force) return;
-    }
-    running.value = false;
-    try {
-      await loadAll(force: force).timeout(const Duration(seconds: 30), onTimeout: () {
-        debugPrint("loadAll timed out for refreshID: $refreshID");
-      });
-    } catch (e, s) {
-      debugPrint("Error in loadAll (refreshID: $refreshID): $e\n$s");
-    } finally {
-      initialLoad = true;
-      final live = Refresh.activity[refreshID];
-      if (live != null) {
-        live.value = false;
-      }
-      running.value = true;
+      if (!_pendingReload) break;
+      nextForce = _pendingForce;
     }
   }
 
@@ -64,7 +85,7 @@ abstract class BaseMediaScreen extends GetxController {
     final live = Refresh.getOrPut(refreshID, false);
     ever(live, (shouldRefresh) async {
       if (shouldRefresh) {
-        await refreshData(force: initialLoad);
+        await refreshData(force: initialLoad, fromSignal: true);
       }
     });
     live.value = true;

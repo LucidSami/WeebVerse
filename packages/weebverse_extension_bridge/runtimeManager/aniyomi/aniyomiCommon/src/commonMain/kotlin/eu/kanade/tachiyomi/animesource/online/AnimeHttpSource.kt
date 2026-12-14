@@ -1,11 +1,15 @@
 package eu.kanade.tachiyomi.animesource.online
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.HttpServer
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -29,6 +33,8 @@ import java.security.MessageDigest
  */
 @Suppress("unused")
 abstract class AnimeHttpSource : AnimeCatalogueSource {
+    open val server: HttpServer? = null
+
     /**
      * Network service.
      */
@@ -38,6 +44,8 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      * Base url of the website without the trailing slash, like: http://mysite.com
      */
     abstract val baseUrl: String
+
+    open fun getHomeUrl(): String = baseUrl
 
     /**
      * Version id used to generate the source id. If the site completely changes and urls are
@@ -290,7 +298,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      *
      * @param response the response from the site.
      */
-    protected abstract fun episodeVideoParse(response: Response): SEpisode
+    protected open fun episodeVideoParse(response: Response): SEpisode = throw UnsupportedOperationException()
 
     /**
      * Get all the available seasons for an anime.
@@ -327,7 +335,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      * @param response the response from the site.
      * @return the list of seasons.
      */
-    protected abstract fun seasonListParse(response: Response): List<SAnime>
+    protected open fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
 
     /**
      * Get the list of hoster for an episode. The first hoster in the list should
@@ -364,7 +372,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      * @param response the response from the site.
      * @return the list of hosters.
      */
-    protected abstract fun hosterListParse(response: Response): List<Hoster>
+    protected open fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
 
     /**
      * Get the list of videos for a hoster.
@@ -401,18 +409,24 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      * @param hoster the hoster.
      * @return the list of videos.
      */
-    protected abstract fun videoListParse(response: Response, hoster: Hoster): List<Video>
+    protected open fun videoListParse(response: Response, hoster: Hoster): List<Video> = throw UnsupportedOperationException()
 
-    /**
-     * Returns the resolved video of the episode link. Override only if it's needed to resolve
-     * the video.
-     *
-     * @since extensions-lib 16
-     * @param video the video information.
-     * @return the resolved video, or null on failure
-     */
     open suspend fun resolveVideo(video: Video): Video? {
         return video
+    }
+
+    open fun createHttpServer(): HttpServer? {
+        return null
+    }
+
+    open suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        return null
+    }
+
+    open suspend fun getImageTile(url: String): Bitmap? {
+        return client.newCall(GET(url, headers)).execute().body.byteStream().use {
+            BitmapFactory.decodeStream(it)
+        }
     }
 
     /**
@@ -451,7 +465,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      *
      * @param response the response from the site.
      */
-    protected abstract fun videoListParse(response: Response): List<Video>
+    protected open fun videoListParse(response: Response): List<Video> = throw UnsupportedOperationException()
 
     /**
      * Sorts the hoster list. Override this according to the user's preference.
@@ -514,7 +528,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      *
      * @param response the response from the site.
      */
-    protected abstract fun videoUrlParse(response: Response): String
+    protected open fun videoUrlParse(response: Response): String = throw UnsupportedOperationException()
 
     /**
      * Returns the response of the source video.

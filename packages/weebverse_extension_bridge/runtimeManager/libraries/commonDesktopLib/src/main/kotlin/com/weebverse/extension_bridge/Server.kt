@@ -150,6 +150,8 @@ object Server {
     fun run(api: ExtensionApi) {
 
         val gson = Gson()
+        val rpcOut = System.out
+        System.setOut(System.err)
 
         val reader = System.`in`.bufferedReader()
 
@@ -173,7 +175,7 @@ object Server {
                     val result = withSourceLock(params) { handle(api, method, params) }
 
                     synchronized(outputLock) {
-                        println(
+                        rpcOut.println(
                             gson.toJson(
                                 mapOf(
                                     "id" to id,
@@ -182,22 +184,22 @@ object Server {
                                 ),
                             ),
                         )
-                        System.out.flush()
+                        rpcOut.flush()
 
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     synchronized(outputLock) {
-                        println(
+                        rpcOut.println(
                             gson.toJson(
                                 mapOf(
                                     "id" to id,
                                     "success" to false,
-                                    "error" to (e.message ?: "unknown"),
+                                    "error" to (e.message ?: e::class.java.simpleName),
                                     "trace" to e.stackTraceToString(),
                                 ),
                             ),
                         )
-                        System.out.flush()
+                        rpcOut.flush()
                     }
 
                 }

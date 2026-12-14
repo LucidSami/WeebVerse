@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -23,6 +24,13 @@ class ReviewsWidget extends StatefulWidget {
 class _ReviewsWidgetState extends State<ReviewsWidget> {
   List<Review>? _reviews;
   bool _isLoading = false;
+  Timer? _deferredFetchTimer;
+
+  @override
+  void dispose() {
+    _deferredFetchTimer?.cancel();
+    super.dispose();
+  }
 
   int? _getEffectiveAnilistId() {
     if (widget.mediaData.idAnilist != null && widget.mediaData.idAnilist! > 0) {
@@ -60,7 +68,12 @@ class _ReviewsWidgetState extends State<ReviewsWidget> {
         } catch (_) {}
       }
       if (_reviews == null || _reviews!.isEmpty) {
-        _loadInitialReviews();
+        // Defer briefly so GetMediaDetails (which already includes reviews) can populate widget.mediaData.review
+        _deferredFetchTimer = Timer(const Duration(milliseconds: 1200), () {
+          if (mounted && widget.mediaData.review == null && (_reviews == null || _reviews!.isEmpty)) {
+            _loadInitialReviews();
+          }
+        });
       }
     }
   }
@@ -68,6 +81,9 @@ class _ReviewsWidgetState extends State<ReviewsWidget> {
   @override
   void didUpdateWidget(ReviewsWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.mediaData.review != null) {
+      _deferredFetchTimer?.cancel();
+    }
     if (widget.mediaData.review != null &&
         (_reviews == null ||
             (_reviews!.isEmpty && widget.mediaData.review!.isNotEmpty))) {

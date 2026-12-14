@@ -52,7 +52,10 @@ class MClient {
   }
 
   static InterceptedClient init({Map<String, dynamic>? reqcopyWith}) {
-    var appHttpClient = WeebVerseExtensionBridge.context.http;
+    Client? appHttpClient;
+    try {
+      appHttpClient = WeebVerseExtensionBridge.context.http;
+    } catch (_) {}
     var client =
         reqcopyWith?["useDartHttpClient"] == true || appHttpClient == null
         ? _sharedFallbackClient()

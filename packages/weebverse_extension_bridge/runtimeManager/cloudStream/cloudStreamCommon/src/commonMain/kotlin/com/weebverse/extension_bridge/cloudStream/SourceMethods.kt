@@ -41,6 +41,51 @@ private fun isInvalidData(data: String): Boolean {
 
 class CloudStreamSourceMethods(val provider: MainAPI) {
 
+    suspend fun getPopular(page: Int): Map<String, Any?> {
+        if (provider.hasMainPage) {
+            try {
+                val firstPage = provider.mainPage.firstOrNull { it.data.isNotBlank() } ?: provider.mainPage.firstOrNull()
+                if (firstPage != null) {
+                    val req = MainPageRequest(firstPage.name, firstPage.data, firstPage.horizontalImages)
+                    val res = provider.getMainPage(page, req)
+                    val items = res?.items?.flatMap { it.list }.orEmpty()
+                    if (items.isNotEmpty() || res != null) {
+                        return mapOf(
+                            "list" to items.map { it.toMap() },
+                            "hasNextPage" to (res?.hasNext ?: false),
+                        )
+                    }
+                }
+            } catch (e: NotImplementedError) {
+                Logger.log("'${provider.name}' does not implement getMainPage, falling back to search.")
+            } catch (e: Exception) {
+                Logger.log("'${provider.name}' getMainPage failed, falling back to search: ${e.message}")
+            }
+        }
+        return search("", page)
+    }
+
+    suspend fun getLatestUpdates(page: Int): Map<String, Any?> {
+        if (provider.hasMainPage && provider.mainPage.size > 1) {
+            try {
+                val targetPage = provider.mainPage.lastOrNull { it.data.isNotBlank() } ?: provider.mainPage.last()
+                val req = MainPageRequest(targetPage.name, targetPage.data, targetPage.horizontalImages)
+                val res = provider.getMainPage(page, req)
+                val items = res?.items?.flatMap { it.list }.orEmpty()
+                if (items.isNotEmpty() || res != null) {
+                    return mapOf(
+                        "list" to items.map { it.toMap() },
+                        "hasNextPage" to (res?.hasNext ?: false),
+                    )
+                }
+            } catch (_: NotImplementedError) {
+            } catch (e: Exception) {
+                Logger.log("'${provider.name}' getLatestUpdates getMainPage failed: ${e.message}")
+            }
+        }
+        return getPopular(page)
+    }
+
     suspend fun search(query: String, page: Int): Map<String, Any?> {
         Logger.log( "Searching on '${provider.name}' for '$query' (page $page)...")
         return try {
@@ -81,8 +126,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                         episodeToMap(ep, i + 1, mapOf("episodeGroup" to key))
                     }
             }
-            is MovieLoadResponse -> listOf(
-                mapOf(
+            is MovieLoadResponse -> {
+                val movieTopLevel = mapOf(
                     "name" to res.name,
                     "url" to res.dataUrl,
                     "episodeNumber" to 1.0,
@@ -91,8 +136,11 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     "dateUpload" to null,
                     "scanlator" to null,
                     "filler" to false,
-                ).withExtraData(res.toRawMap()!!, setOf("name", "dataUrl", "posterUrl"))
-            )
+                )
+                listOf(
+                    res.withExtraData(movieTopLevel, setOf("name", "dataUrl", "posterUrl"))
+                )
+            }
             else -> emptyList()
         }
 

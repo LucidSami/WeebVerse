@@ -15,6 +15,10 @@ class JsCheerio {
 
   void init() {
     runtime.onMessage('load', (dynamic args) {
+      if (_elements.length > 5000) {
+        _elements.clear();
+        _elementKey = 0;
+      }
       final html = args[0];
       final doc = parse(html);
       _elementKey++;
@@ -56,8 +60,7 @@ class JsCheerio {
         case 'attr':
           final attrName = methodArgs[0].toString();
           result = element.attributes[attrName] ??
-              element.attributes[attrName.toLowerCase()] ??
-              '';
+              element.attributes[attrName.toLowerCase()];
           break;
         case 'setAttr':
           element.attributes[methodArgs[0]] = methodArgs[1];
@@ -133,21 +136,19 @@ class JsCheerio {
           }
           break;
         case 'append':
-          final htmlToAppend = methodArgs[0];
-          final newNodes = parse(htmlToAppend).children;
-          for (var node in newNodes) {
-            element.append(node);
-          }
+          final htmlToAppend = methodArgs.isNotEmpty ? (methodArgs[0]?.toString() ?? '') : '';
+          final fragment = parseFragment(htmlToAppend);
+          element.nodes.addAll(fragment.nodes.toList());
           break;
         case 'prepend':
-          final htmlToPrepend = methodArgs[0];
-          final newNodes = parse(htmlToPrepend).children;
-          for (var node in newNodes.reversed) {
+          final htmlToPrepend = methodArgs.isNotEmpty ? (methodArgs[0]?.toString() ?? '') : '';
+          final fragment = parseFragment(htmlToPrepend);
+          for (var node in fragment.nodes.toList().reversed) {
             element.insertBefore(node, element.firstChild);
           }
           break;
         case 'empty':
-          element.children.clear();
+          element.nodes.clear();
           break;
         case 'replaceWith':
           final content = methodArgs.isNotEmpty ? methodArgs[0] : '';

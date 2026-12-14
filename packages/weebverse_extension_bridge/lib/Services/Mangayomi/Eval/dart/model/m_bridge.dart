@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:convert/convert.dart' show hex;
@@ -337,9 +338,10 @@ class MBridge {
     Function((String, String, bool)) newLocale,
   ) {
     int parseRelativeDate(String date) {
-      final number = int.tryParse(RegExp(r"(\d+)").firstMatch(date)!.group(0)!);
-      if (number == null) return 0;
       final cal = DateTime.now();
+      final match = RegExp(r"(\d+)").firstMatch(date);
+      final number = match != null ? int.tryParse(match.group(1)!) : null;
+      if (number == null) return cal.millisecondsSinceEpoch;
 
       if (WordSet([
         "hari",
@@ -641,12 +643,14 @@ class MBridge {
     List<String> scripts, {
     int time = 30,
   }) async {
+    if (Platform.isLinux) {
+      throw UnsupportedError('Headless WebView evaluation is not supported on Linux');
+    }
     int t = 0;
     bool timeOut = false;
     bool isOk = false;
     String response = "";
-    HeadlessInAppWebView? headlessWebView;
-    headlessWebView = HeadlessInAppWebView(
+    final headlessWebView = HeadlessInAppWebView(
       onWebViewCreated: (controller) {
         controller.addJavaScriptHandler(
           handlerName: 'setResponse',
@@ -664,20 +668,23 @@ class MBridge {
       },
     );
 
-    await headlessWebView.run();
-
-    await Future.doWhile(() async {
-      timeOut = time == t;
-      if (timeOut || isOk) {
-        return false;
-      }
-      await Future.delayed(const Duration(seconds: 1));
-      t++;
-      return true;
-    });
     try {
-      await headlessWebView.dispose();
-    } catch (_) {}
+      await headlessWebView.run();
+
+      await Future.doWhile(() async {
+        timeOut = time == t;
+        if (timeOut || isOk) {
+          return false;
+        }
+        await Future.delayed(const Duration(seconds: 1));
+        t++;
+        return true;
+      });
+    } finally {
+      try {
+        await headlessWebView.dispose();
+      } catch (_) {}
+    }
 
     return response;
   }
@@ -710,7 +717,6 @@ final List<String> _dateFormats = [
   "MMMMM dd, yyyy",
   "MMM d, yyy",
   "MMM d, yyyy",
-  "dd/mm/yyyy",
   "d MMMM yyyy",
   "dd 'de' MMMM 'de' yyyy",
   "d MMMM'،' yyyy",

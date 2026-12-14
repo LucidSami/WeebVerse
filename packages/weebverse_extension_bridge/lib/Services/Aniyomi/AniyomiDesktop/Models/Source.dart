@@ -19,6 +19,7 @@ class AdSource extends PackagedSource {
     super.apkUrlOverride,
     super.jarUrl,
     super.apkPath,
+    super.managerId = 'aniyomi_desktop',
   });
   factory AdSource.fromJson(Map<String, dynamic> json) {
     return AdSource(
@@ -38,6 +39,7 @@ class AdSource extends PackagedSource {
       apkUrlOverride: json['apkUrlOverride'],
       jarUrl: json['jarUrl'],
       apkPath: json['apkPath'],
+      managerId: json['managerId'] ?? 'aniyomi_desktop',
     );
   }
 

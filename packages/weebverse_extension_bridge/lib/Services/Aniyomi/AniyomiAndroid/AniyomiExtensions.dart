@@ -134,16 +134,15 @@ class AniyomiExtensions extends Extension with TachiyomiRepoBackend {
 
   @override
   Stream<double> installSource(Source source) {
-    final id = (source as ASource).id;
+    final s = source as ASource;
+    final inFlightKey = (s.pkgName != null && s.pkgName!.isNotEmpty)
+        ? '${s.itemType?.name ?? ''}:${s.pkgName}'
+        : (s.id ?? '');
 
-    // Without this, a double-tap (or install racing an update for the same
-    // source) runs two independent download+write sequences against the
-    // same target file/path concurrently - interleaved writes can corrupt
-    // the APK, and the loser's post-install cleanup can delete the
-    // winner's file out from under it. The stream is broadcast, so a
-    // concurrent caller shares the same in-flight operation and progress.
-    if (id != null) {
-      final inFlight = _installsInFlight[id];
+    // Without this, a double-tap (or multi-source APK update) runs concurrent
+    // downloads/writes against the same target APK file.
+    if (inFlightKey.isNotEmpty) {
+      final inFlight = _installsInFlight[inFlightKey];
       if (inFlight != null) return inFlight;
     }
 
@@ -151,12 +150,12 @@ class AniyomiExtensions extends Extension with TachiyomiRepoBackend {
       try {
         await _installSourceImpl(source, report);
       } finally {
-        if (id != null) _installsInFlight.remove(id);
+        if (inFlightKey.isNotEmpty) _installsInFlight.remove(inFlightKey);
       }
     });
 
-    if (id != null) {
-      _installsInFlight[id] = stream;
+    if (inFlightKey.isNotEmpty) {
+      _installsInFlight[inFlightKey] = stream;
     }
 
     return stream;
@@ -167,9 +166,7 @@ class AniyomiExtensions extends Extension with TachiyomiRepoBackend {
     void Function(double) report,
   ) async {
     final aSource = source as ASource;
-    final bool isPrivate = aSource.isShared == false
-        ? true
-        : (getVal('aniyomiInstallPrivate') ?? false);
+    final bool isPrivate = getVal('aniyomiInstallPrivate') ?? false;
     final type = source.itemType!;
     if (aSource.apkUrl == null) {
       throw Exception('Source APK URL is required for installation.');
@@ -355,12 +352,16 @@ class AniyomiExtensions extends Extension with TachiyomiRepoBackend {
           useCustomPath: true,
         );
 
-        final apkFileName = s.apkName ?? '$fallbackPkg.apk';
         final primarySub = type == ItemType.manga ? 'exts_manga' : 'exts';
+        final apkFileNames = <String>{
+          if (s.apkName != null && s.apkName!.isNotEmpty) s.apkName!,
+          '$fallbackPkg.apk',
+        };
         final candidatePaths = <String>{
-          if (baseDir != null) path.join(baseDir.path, primarySub, apkFileName),
+          if (baseDir != null)
+            for (final name in apkFileNames) path.join(baseDir.path, primarySub, name),
           if (baseDir != null && type == ItemType.manga)
-            path.join(baseDir.path, 'exts', apkFileName),
+            for (final name in apkFileNames) path.join(baseDir.path, 'exts', name),
         };
         var deletedAny = false;
         for (final p in candidatePaths) {

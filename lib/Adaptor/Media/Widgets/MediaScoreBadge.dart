@@ -106,14 +106,23 @@ Widget ScoreBadge(BuildContext context, Media mediaInfo) {
     final hasMal = malScoreVal != null && malScoreVal > 0;
     final malScoreFormatted = hasMal ? malScoreVal.toStringAsFixed(1) : null;
 
+    final isAnime = mediaInfo.anime != null ||
+        (mediaInfo.manga == null &&
+            mediaInfo.format?.toLowerCase() != 'manga' &&
+            mediaInfo.format?.toLowerCase() != 'novel' &&
+            mediaInfo.format?.toLowerCase() != 'one_shot');
+
     final malId = mediaInfo.idMAL ?? mediaInfo.id;
     if (malId > 0) {
-      MalScoreService().fetchAnilistScore(malId);
+      MalScoreService().fetchAnilistScore(malId, isAnime: isAnime);
       return Positioned(
         bottom: 0,
         right: 0,
         child: ValueListenableBuilder<double?>(
-          valueListenable: MalScoreService().getAnilistScoreNotifier(malId),
+          valueListenable: MalScoreService().getAnilistScoreNotifier(
+            malId,
+            isAnime: isAnime,
+          ),
           builder: (context, anilistScore, _) {
             final hasAni = anilistScore != null && anilistScore > 0;
             final anilistScoreFormatted = hasAni ? anilistScore.toStringAsFixed(1) : null;
@@ -157,12 +166,18 @@ Widget ScoreBadge(BuildContext context, Media mediaInfo) {
       ? (rawAnilistScore / 10.0).toStringAsFixed(1)
       : null;
 
+  final isAnime = mediaInfo.anime != null ||
+      (mediaInfo.manga == null &&
+          mediaInfo.format?.toLowerCase() != 'manga' &&
+          mediaInfo.format?.toLowerCase() != 'novel' &&
+          mediaInfo.format?.toLowerCase() != 'one_shot');
+
   final malId = mediaInfo.idMAL;
   if (malId != null && malId > 0) {
     if (mediaInfo.malScore == null) {
       MalScoreService().fetchMalScore(
         malId,
-        isAnime: mediaInfo.anime != null,
+        isAnime: isAnime,
         isPrimary: false,
       );
     }
@@ -172,6 +187,7 @@ Widget ScoreBadge(BuildContext context, Media mediaInfo) {
       child: ValueListenableBuilder<double?>(
         valueListenable: MalScoreService().getScoreNotifier(
           malId,
+          isAnime: isAnime,
           initialScore: mediaInfo.malScore,
         ),
         builder: (context, malScore, _) {

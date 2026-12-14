@@ -183,11 +183,14 @@ class CookieManager extends Interceptor {
 
     _saveAll(persistent);
 
-    final manager = webview.CookieManager.instance();
+    if (Platform.isLinux) return;
+    try {
+      final manager = webview.CookieManager.instance();
 
-    await manager.deleteCookies(url: webview.WebUri("https://$domain"));
+      await manager.deleteCookies(url: webview.WebUri("https://$domain"));
 
-    await manager.deleteCookies(url: webview.WebUri("http://$domain"));
+      await manager.deleteCookies(url: webview.WebUri("http://$domain"));
+    } catch (_) {}
   }
 
   @override
@@ -467,7 +470,13 @@ class CookieManager extends Interceptor {
     webview.WebUri url,
     webview.InAppWebViewController? controller,
   ) async {
-    final manager = webview.CookieManager.instance();
+    if (Platform.isLinux) return;
+    final webview.CookieManager manager;
+    try {
+      manager = webview.CookieManager.instance();
+    } catch (_) {
+      return;
+    }
 
     final cookies = await manager.getCookies(
       url: url,
@@ -505,7 +514,13 @@ class CookieManager extends Interceptor {
   Future<void> applyCookiesToWebView(
     webview.InAppWebViewController? controller,
   ) async {
-    final manager = webview.CookieManager.instance();
+    if (Platform.isLinux) return;
+    final webview.CookieManager manager;
+    try {
+      manager = webview.CookieManager.instance();
+    } catch (_) {
+      return;
+    }
 
     final cookies = allCookies;
 
@@ -603,7 +618,10 @@ class CookieManager extends Interceptor {
 
     saveCustomData<String>(_storageKey, "{}");
 
-    await webview.CookieManager.instance().deleteAllCookies();
+    if (Platform.isLinux) return;
+    try {
+      await webview.CookieManager.instance().deleteAllCookies();
+    } catch (_) {}
   }
 }
 

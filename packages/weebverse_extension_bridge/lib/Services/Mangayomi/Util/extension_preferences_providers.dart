@@ -123,6 +123,11 @@ SourcePreference? getSourcePreferenceEntry(String key, String sourceId) {
   return null;
 }
 
+String? readSourcePreferenceStringValue(String sourceId, String key) {
+  final kvKey = "sourcePrefString_${sourceId}_$key";
+  return getVal<String>(kvKey);
+}
+
 String getSourcePreferenceStringValue(
   String sourceId,
   String key,
@@ -147,15 +152,20 @@ void setSourcePreferenceStringValue(String sourceId, String key, String value) {
 
 int extractSourceId(String id) {
   final index = id.indexOf('@');
-  if (index == -1) return id.toNullInt() ?? 0;
-  return id.substring(0, index).toNullInt() ?? 0;
+  final raw = index == -1 ? id : id.substring(0, index);
+  final parsed = raw.toNullInt();
+  if (parsed != null) return parsed;
+  if (raw.isEmpty) return 0;
+  // Deterministic non-zero hash for string/UUID source IDs so prefs don't collide at 0.
+  return raw.hashCode & 0x7FFFFFFF;
 }
 
 MSource getInstalledSource(String sourceId) {
   final anime = getVal<List<String>>('mangayomi-Installed-anime') ?? [];
   final manga = getVal<List<String>>('mangayomi-Installed-manga') ?? [];
+  final novel = getVal<List<String>>('mangayomi-Installed-novel') ?? [];
 
-  for (final list in [anime, manga]) {
+  for (final list in [anime, manga, novel]) {
     for (final e in list) {
       try {
         final source = MSource.fromJson(jsonDecode(e));

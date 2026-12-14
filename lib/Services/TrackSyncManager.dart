@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import '../Api/Anilist/Anilist.dart';
@@ -17,10 +18,71 @@ class TrackSyncManager {
   static final TrackSyncManager instance = TrackSyncManager._internal();
   TrackSyncManager._internal();
 
+  static const String _prefMalToAnilistKey = 'track_sync_mal_to_anilist_ids';
+  static const String _prefAnilistToMalKey = 'track_sync_anilist_to_mal_ids';
+  static const int _maxPersistedIdMappings = 500;
+  static const Duration _progressDedupWindow = Duration(seconds: 15);
+
   final Map<int, int> _malToAnilistIdMap = {};
   final Map<int, int> _anilistToMalIdMap = {};
   final Map<int, int> _recentProgressMap = {};
   final Map<int, Media> _userMediaCache = {};
+  final Map<String, Future<void>> _inFlightProgressSyncs = {};
+  final Map<int, ({int progress, DateTime timestamp})> _recentCompletedSyncs = {};
+  bool _idMapsLoaded = false;
+
+  void _ensureIdMapsLoaded() {
+    if (_idMapsLoaded) return;
+    _idMapsLoaded = true;
+    _loadIdMap(_prefMalToAnilistKey, _malToAnilistIdMap);
+    _loadIdMap(_prefAnilistToMalKey, _anilistToMalIdMap);
+  }
+
+  void _loadIdMap(String key, Map<int, int> target) {
+    try {
+      final raw = loadCustomData<String>(key);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        decoded.forEach((k, v) {
+          final intKey = int.tryParse(k.toString());
+          final intVal = v is int ? v : int.tryParse(v.toString());
+          if (intKey != null && intKey > 0 && intVal != null && intVal > 0) {
+            target[intKey] = intVal;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _saveIdMapping({required int anilistId, required int malId}) {
+    if (anilistId <= 0 || malId <= 0) return;
+    _ensureIdMapsLoaded();
+    final changed = _malToAnilistIdMap[malId] != anilistId ||
+        _anilistToMalIdMap[anilistId] != malId;
+    if (!changed) return;
+
+    _malToAnilistIdMap[malId] = anilistId;
+    _anilistToMalIdMap[anilistId] = malId;
+
+    while (_malToAnilistIdMap.length > _maxPersistedIdMappings) {
+      _malToAnilistIdMap.remove(_malToAnilistIdMap.keys.first);
+    }
+    while (_anilistToMalIdMap.length > _maxPersistedIdMappings) {
+      _anilistToMalIdMap.remove(_anilistToMalIdMap.keys.first);
+    }
+
+    try {
+      saveCustomData(
+        _prefMalToAnilistKey,
+        jsonEncode(_malToAnilistIdMap.map((k, v) => MapEntry(k.toString(), v))),
+      );
+      saveCustomData(
+        _prefAnilistToMalKey,
+        jsonEncode(_anilistToMalIdMap.map((k, v) => MapEntry(k.toString(), v))),
+      );
+    } catch (_) {}
+  }
 
   int? getRecentProgress(int mediaId) => _recentProgressMap[mediaId];
 
@@ -28,6 +90,8 @@ class TrackSyncManager {
 
   void clearRecentOverrides() {
     _recentProgressMap.clear();
+    _recentCompletedSyncs.clear();
+    _inFlightProgressSyncs.clear();
   }
 
   void recordUserMedia(Media media) {
@@ -63,39 +127,12 @@ class TrackSyncManager {
 
   void _invalidateMediaCaches(Media media) {
     ApiCacheManager.instance.invalidate('anilist_home_page');
+    ApiCacheManager.instance.invalidatePrefix('anilist_user_');
     ApiCacheManager.instance.invalidate('mal_home_page');
-    ApiCacheManager.instance.invalidatePrefix('anilist_anime_page');
-    ApiCacheManager.instance.invalidate('anilist_manga_page');
-    ApiCacheManager.instance.invalidatePrefix('mal_anime_page');
-    ApiCacheManager.instance.invalidate('mal_manga_page');
+    ApiCacheManager.instance.invalidate('mal_user_anime_list');
+    ApiCacheManager.instance.invalidate('mal_user_manga_list');
     ApiCacheManager.instance.invalidate('mal_animelist');
     ApiCacheManager.instance.invalidate('mal_mangalist');
-    ApiCacheManager.instance.invalidate('anilist_details_${media.id}');
-    ApiCacheManager.instance.invalidate('mal_details_${media.id}');
-    ApiCacheManager.instance.invalidate('mal_details_anime_${media.id}');
-    ApiCacheManager.instance.invalidate('mal_details_manga_${media.id}');
-    if (media.idMAL != null) {
-      ApiCacheManager.instance.invalidate('anilist_details_${media.idMAL}');
-      ApiCacheManager.instance.invalidate('mal_details_${media.idMAL}');
-      ApiCacheManager.instance.invalidate('mal_details_anime_${media.idMAL}');
-      ApiCacheManager.instance.invalidate('mal_details_manga_${media.idMAL}');
-    }
-    if (media.idAnilist != null) {
-      ApiCacheManager.instance.invalidate('anilist_details_${media.idAnilist}');
-      ApiCacheManager.instance.invalidate('mal_details_${media.idAnilist}');
-      ApiCacheManager.instance.invalidate('mal_details_anime_${media.idAnilist}');
-      ApiCacheManager.instance.invalidate('mal_details_manga_${media.idAnilist}');
-    }
-    final anilistId = _malToAnilistIdMap[media.id];
-    if (anilistId != null) {
-      ApiCacheManager.instance.invalidate('anilist_details_$anilistId');
-    }
-    final malId = _anilistToMalIdMap[media.id];
-    if (malId != null) {
-      ApiCacheManager.instance.invalidate('mal_details_$malId');
-      ApiCacheManager.instance.invalidate('mal_details_anime_$malId');
-      ApiCacheManager.instance.invalidate('mal_details_manga_$malId');
-    }
   }
 
   bool _isMediaAnime(Media media) {
@@ -313,15 +350,12 @@ class TrackSyncManager {
     }
 
     // 5. Trigger reactive refresh signals for detail & player screens
-    Refresh.activity[media.id]?.value = true;
-    Refresh.activity[media.id]?.refresh();
+    Refresh.trigger(media.id);
     if (media.idMAL != null) {
-      Refresh.activity[media.idMAL!]?.value = true;
-      Refresh.activity[media.idMAL!]?.refresh();
+      Refresh.trigger(media.idMAL!);
     }
     if (media.idAnilist != null) {
-      Refresh.activity[media.idAnilist!]?.value = true;
-      Refresh.activity[media.idAnilist!]?.refresh();
+      Refresh.trigger(media.idAnilist!);
     }
   }
 
@@ -380,15 +414,12 @@ class TrackSyncManager {
       }
     } catch (_) {}
 
-    Refresh.activity[media.id]?.value = true;
-    Refresh.activity[media.id]?.refresh();
+    Refresh.trigger(media.id);
     if (media.idMAL != null) {
-      Refresh.activity[media.idMAL!]?.value = true;
-      Refresh.activity[media.idMAL!]?.refresh();
+      Refresh.trigger(media.idMAL!);
     }
     if (media.idAnilist != null) {
-      Refresh.activity[media.idAnilist!]?.value = true;
-      Refresh.activity[media.idAnilist!]?.refresh();
+      Refresh.trigger(media.idAnilist!);
     }
   }
 
@@ -400,6 +431,15 @@ class TrackSyncManager {
     required Media media,
     required String episodeOrChapterNumber,
   }) async {
+    _ensureIdMapsLoaded();
+    if (media.idMAL != null && media.idAnilist != null) {
+      _saveIdMapping(anilistId: media.idAnilist!, malId: media.idMAL!);
+    } else if (!media.mal && media.idMAL != null) {
+      _saveIdMapping(anilistId: media.id, malId: media.idMAL!);
+    } else if (media.mal && media.idAnilist != null) {
+      _saveIdMapping(anilistId: media.idAnilist!, malId: media.id);
+    }
+
     final saveProgress =
         loadCustomData<bool>("${media.id}-saveProgress") ??
         loadCustomData<bool>("${media.id}-AniList-saveProgress") ??
@@ -411,6 +451,43 @@ class TrackSyncManager {
       return;
     }
 
+    final progress = episodeOrChapterNumber.toDouble().toInt();
+    final dedupKey = '${media.id}:$progress';
+
+    final inFlight = _inFlightProgressSyncs[dedupKey];
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final recent = _recentCompletedSyncs[media.id];
+    if (recent != null &&
+        recent.progress == progress &&
+        DateTime.now().difference(recent.timestamp) < _progressDedupWindow) {
+      return;
+    }
+
+    final syncFuture = _performSyncProgress(
+      media: media,
+      episodeOrChapterNumber: episodeOrChapterNumber,
+      progress: progress,
+    );
+    _inFlightProgressSyncs[dedupKey] = syncFuture;
+    try {
+      await syncFuture;
+      _recentCompletedSyncs[media.id] = (
+        progress: progress,
+        timestamp: DateTime.now(),
+      );
+    } finally {
+      _inFlightProgressSyncs.remove(dedupKey);
+    }
+  }
+
+  Future<void> _performSyncProgress({
+    required Media media,
+    required String episodeOrChapterNumber,
+    required int progress,
+  }) async {
     final bool anilistLoggedIn =
         Anilist.token.value.isNotEmpty && Anilist.userid != null;
     final bool malLoggedIn = Mal.token.value.isNotEmpty;
@@ -419,12 +496,12 @@ class TrackSyncManager {
       "TrackSyncManager: AniList logged in: $anilistLoggedIn | MAL logged in: $malLoggedIn | Title: ${media.name}",
     );
 
-    final progress = episodeOrChapterNumber.toDouble().toInt();
     media.userProgress = progress;
     _recentProgressMap[media.id] = progress;
     if (media.idMAL != null) _recentProgressMap[media.idMAL!] = progress;
+    if (media.idAnilist != null) _recentProgressMap[media.idAnilist!] = progress;
 
-    // Instantly update live cards in memory and invalidate cache (0ms)
+    // Instantly update live cards in memory and invalidate home/list cache (0ms)
     _updateLiveCardProgress(
       media,
       progress,
@@ -454,19 +531,6 @@ class TrackSyncManager {
       await Future.wait(futures);
     } catch (e) {
       debugPrint("TrackSyncManager sync error: $e");
-    } finally {
-      ApiCacheManager.instance.invalidate('anilist_home_page');
-      ApiCacheManager.instance.invalidate('mal_home_page');
-      final malHomeRx = Refresh.activity[RefreshId.Mal.homePage];
-      if (malHomeRx != null) {
-        malHomeRx.value = true;
-        malHomeRx.refresh();
-      }
-      final anilistHomeRx = Refresh.activity[RefreshId.Anilist.homePage];
-      if (anilistHomeRx != null) {
-        anilistHomeRx.value = true;
-        anilistHomeRx.refresh();
-      }
     }
   }
 
@@ -480,13 +544,15 @@ class TrackSyncManager {
       } else {
         // Active media is from MAL (media.id is MAL ID).
         final malId = media.id;
-        int? anilistId = _malToAnilistIdMap[malId];
+        int? anilistId = media.idAnilist ?? _malToAnilistIdMap[malId];
         Media? anilistMedia;
 
-        if (anilistId != null) {
+        if (anilistId != null && anilistId > 0) {
+          _saveIdMapping(anilistId: anilistId, malId: malId);
           anilistMedia = Media(
             id: anilistId,
             idMAL: malId,
+            idAnilist: anilistId,
             mal: false,
             name: media.name,
             nameRomaji: media.nameRomaji,
@@ -500,8 +566,9 @@ class TrackSyncManager {
           );
         } else {
           anilistMedia = await Anilist.query?.getMedia(malId, mal: true);
-          if (anilistMedia != null) {
-            _malToAnilistIdMap[malId] = anilistMedia.id;
+          if (anilistMedia != null && anilistMedia.id > 0) {
+            media.idAnilist = anilistMedia.id;
+            _saveIdMapping(anilistId: anilistMedia.id, malId: malId);
           }
         }
 
@@ -537,7 +604,7 @@ class TrackSyncManager {
             if (fetched?.idMAL != null && fetched!.idMAL! > 0) {
               malId = fetched.idMAL;
               media.idMAL = malId;
-              _anilistToMalIdMap[media.id] = malId!;
+              _saveIdMapping(anilistId: media.id, malId: malId!);
             }
           } catch (_) {}
         }
@@ -548,7 +615,7 @@ class TrackSyncManager {
           return;
         }
 
-        _anilistToMalIdMap[media.id] = malId;
+        _saveIdMapping(anilistId: media.id, malId: malId);
         final isAnime = _isMediaAnime(media);
 
         final malMedia = Media(
@@ -603,12 +670,14 @@ class TrackSyncManager {
         try {
           final malId = media.idMAL ?? (media.mal ? media.id : null);
           if (malId != null) {
-            int? anilistId = _malToAnilistIdMap[malId];
+            int? anilistId = media.idAnilist ?? _malToAnilistIdMap[malId];
             Media? anilistMedia;
-            if (anilistId != null) {
+            if (anilistId != null && anilistId > 0) {
+              _saveIdMapping(anilistId: anilistId, malId: malId);
               anilistMedia = Media(
                 id: anilistId,
                 idMAL: malId,
+                idAnilist: anilistId,
                 mal: false,
                 name: media.name,
                 nameRomaji: media.nameRomaji,
@@ -620,8 +689,9 @@ class TrackSyncManager {
               );
             } else {
               anilistMedia = await Anilist.query?.getMedia(malId, mal: true);
-              if (anilistMedia != null) {
-                _malToAnilistIdMap[malId] = anilistMedia.id;
+              if (anilistMedia != null && anilistMedia.id > 0) {
+                media.idAnilist = anilistMedia.id;
+                _saveIdMapping(anilistId: anilistMedia.id, malId: malId);
               }
             }
 
@@ -654,7 +724,7 @@ class TrackSyncManager {
             }
           }
           if (malId != null && malId > 0) {
-            _anilistToMalIdMap[media.id] = malId;
+            _saveIdMapping(anilistId: media.id, malId: malId);
             final isAnime = _isMediaAnime(media);
             final malMedia = Media(
               id: malId,
@@ -686,29 +756,18 @@ class TrackSyncManager {
     ApiCacheManager.instance.invalidate('anilist_home_page');
     ApiCacheManager.instance.invalidate('mal_home_page');
     if (anilistLoggedIn) {
-      final anilistHomeRx = Refresh.activity[RefreshId.Anilist.homePage];
-      if (anilistHomeRx != null) {
-        anilistHomeRx.value = true;
-        anilistHomeRx.refresh();
-      }
+      Refresh.trigger(RefreshId.Anilist.homePage);
     }
     if (malLoggedIn) {
-      final malHomeRx = Refresh.activity[RefreshId.Mal.homePage];
-      if (malHomeRx != null) {
-        malHomeRx.value = true;
-        malHomeRx.refresh();
-      }
+      Refresh.trigger(RefreshId.Mal.homePage);
     }
 
-    Refresh.activity[media.id]?.value = true;
-    Refresh.activity[media.id]?.refresh();
+    Refresh.trigger(media.id);
     if (media.idMAL != null) {
-      Refresh.activity[media.idMAL!]?.value = true;
-      Refresh.activity[media.idMAL!]?.refresh();
+      Refresh.trigger(media.idMAL!);
     }
     if (media.idAnilist != null) {
-      Refresh.activity[media.idAnilist!]?.value = true;
-      Refresh.activity[media.idAnilist!]?.refresh();
+      Refresh.trigger(media.idAnilist!);
     }
   }
 
@@ -716,6 +775,7 @@ class TrackSyncManager {
     required Media media,
     bool fromMal = false,
   }) async {
+    _ensureIdMapsLoaded();
     final bool anilistLoggedIn =
         Anilist.token.value.isNotEmpty && Anilist.userid != null;
     final bool malLoggedIn = Mal.token.value.isNotEmpty;
@@ -729,15 +789,22 @@ class TrackSyncManager {
         try {
           final malId = media.idMAL ?? (media.mal ? media.id : null);
           if (malId != null) {
-            int? anilistId = _malToAnilistIdMap[malId];
-            if (anilistId == null) {
-              final anilistMedia = await Anilist.query?.getMedia(malId, mal: true);
-              anilistId = anilistMedia?.id;
+            int? anilistId = media.idAnilist ?? _malToAnilistIdMap[malId];
+            Media? fetchedAnilistMedia;
+            if (anilistId == null || anilistId <= 0) {
+              fetchedAnilistMedia = await Anilist.query?.getMedia(malId, mal: true);
+              anilistId = fetchedAnilistMedia?.id;
+              if (anilistId != null && anilistId > 0) {
+                _saveIdMapping(anilistId: anilistId, malId: malId);
+              }
             }
-            if (anilistId != null) {
+            if (anilistId != null && anilistId > 0) {
               await Anilist.mutations?.deleteFromList(Media(
                 id: anilistId,
+                idMAL: malId,
+                idAnilist: anilistId,
                 mal: false,
+                userListId: fetchedAnilistMedia?.userListId ?? media.userListId,
                 nameRomaji: media.nameRomaji,
                 userPreferredName: media.userPreferredName,
               ));
@@ -770,33 +837,22 @@ class TrackSyncManager {
     ApiCacheManager.instance.invalidate('anilist_home_page');
     ApiCacheManager.instance.invalidate('mal_home_page');
     if (anilistLoggedIn) {
-      final anilistHomeRx = Refresh.activity[RefreshId.Anilist.homePage];
-      if (anilistHomeRx != null) {
-        anilistHomeRx.value = true;
-        anilistHomeRx.refresh();
-      }
+      Refresh.trigger(RefreshId.Anilist.homePage);
     }
     if (malLoggedIn) {
-      final malHomeRx = Refresh.activity[RefreshId.Mal.homePage];
-      if (malHomeRx != null) {
-        malHomeRx.value = true;
-        malHomeRx.refresh();
-      }
+      Refresh.trigger(RefreshId.Mal.homePage);
     }
 
     _userMediaCache.remove(media.id);
     if (media.idMAL != null) _userMediaCache.remove(media.idMAL!);
     if (media.idAnilist != null) _userMediaCache.remove(media.idAnilist!);
 
-    Refresh.activity[media.id]?.value = true;
-    Refresh.activity[media.id]?.refresh();
+    Refresh.trigger(media.id);
     if (media.idMAL != null) {
-      Refresh.activity[media.idMAL!]?.value = true;
-      Refresh.activity[media.idMAL!]?.refresh();
+      Refresh.trigger(media.idMAL!);
     }
     if (media.idAnilist != null) {
-      Refresh.activity[media.idAnilist!]?.value = true;
-      Refresh.activity[media.idAnilist!]?.refresh();
+      Refresh.trigger(media.idAnilist!);
     }
   }
 

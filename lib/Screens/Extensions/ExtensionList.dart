@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:weebverse/Preferences/PrefManager.dart';
 import 'package:weebverse/Theme/ThemeManager.dart';
+import 'package:weebverse_extension_bridge/Services/Shared/PackagedSource.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -177,8 +178,16 @@ class _ExtensionListState extends State<ExtensionList> {
                 alignment: Alignment.centerRight,
                 child: FilledButton.tonalIcon(
                   onPressed: () {
+                    final seenKeys = <String>{};
                     for (final s in updatable) {
-                      _updateSource(s);
+                      final key = (s is PackagedSource &&
+                              s.pkgName != null &&
+                              s.pkgName!.isNotEmpty)
+                          ? '${s.managerId}:${s.pkgName}'
+                          : '${s.managerId}:${s.id}';
+                      if (seenKeys.add(key)) {
+                        _updateSource(s);
+                      }
                     }
                   },
                   icon: const Icon(Icons.system_update_alt_rounded, size: 18),

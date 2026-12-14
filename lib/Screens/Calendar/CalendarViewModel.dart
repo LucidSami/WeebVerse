@@ -24,11 +24,10 @@ class CalendarViewModel extends GetxController {
         final Map<String, List<Media>> libraryMap = {};
         final Map<String, List<int>> idMap = {};
 
-        final int userId = Anilist.userid ?? 0;
-        final userLibrary =
-            await Anilist.query!.getMediaLists(userId: userId, anime: true);
-        final libraryMediaIds =
-            userLibrary.values.expand((list) => list).map((m) => m.id).toList();
+        final Set<int> libraryMediaIds = {
+          for (final item in res)
+            if (item.userStatus != null) item.id,
+        };
 
         for (var item in res) {
           final List<int> v =

@@ -13,7 +13,9 @@ import com.weebverse.extension_bridge.logger.Logger
 import com.google.gson.Gson
 import eu.kanade.tachiyomi.PreferenceScreen
 import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.dsl.module
@@ -22,12 +24,15 @@ import uy.kohesive.injekt.injectLazy
 import xyz.nulldev.androidcompat.androidimpl.CustomContext
 import xyz.nulldev.androidcompat.xyz.nulldev.androidcompat.androidCompatModule
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.collections.set
 import kotlin.getValue
 
 actual object PlatformInit {
     actual fun initializeAndroid(context: Any) {}
 
+    @OptIn(ExperimentalSerializationApi::class)
     actual fun initializeDesktop(basePath: String) {
         val root = File(basePath).apply { mkdirs() }
         CommonDesktopApi.init(root.absolutePath)
@@ -36,20 +41,32 @@ actual object PlatformInit {
             return
         }
         val context = object : Application() {}
-        val mainLoop = object : Thread() {
+        val looperLatch = CountDownLatch(1)
+        val mainLoop = object : Thread("MainLooper") {
             override fun run() {
-                Looper.prepareMainLooper()
+                try {
+                    Looper.prepareMainLooper()
+                } finally {
+                    looperLatch.countDown()
+                }
                 Looper.loop()
             }
         }
         mainLoop.apply { isDaemon = true }.start()
+        looperLatch.await(5, TimeUnit.SECONDS)
         startKoin {
             modules(
                 listOf(
                     module {
                         single<Application> { context }
                         single { NetworkHelper(context) }
-                        single { Json { ignoreUnknownKeys = true } }
+                        single<OkHttpClient> { get<NetworkHelper>().client }
+                        single {
+                            Json {
+                                ignoreUnknownKeys = true
+                                explicitNulls = false
+                            }
+                        }
                         single { AniyomiExtensionManager() }
                     },
                     androidCompatModule(root),

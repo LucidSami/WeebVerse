@@ -314,9 +314,21 @@ class JavaRuntimeManager {
   static Future<void> _fixPermissions(Directory root) async {
     try {
       final java = await getJavaPath();
-
       if (java != null) {
-        await Process.run('chmod', ['+x', java]);
+        final binDir = File(java).parent;
+        if (await binDir.exists()) {
+          await for (final entry in binDir.list()) {
+            if (entry is File) {
+              await Process.run('chmod', ['+x', entry.path]);
+            }
+          }
+        }
+        final jspawnhelper = File(
+          '${binDir.parent.path}${Platform.pathSeparator}lib${Platform.pathSeparator}jspawnhelper',
+        );
+        if (await jspawnhelper.exists()) {
+          await Process.run('chmod', ['+x', jspawnhelper.path]);
+        }
       }
     } catch (_) {}
   }

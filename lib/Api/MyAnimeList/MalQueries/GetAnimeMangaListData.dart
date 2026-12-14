@@ -19,9 +19,6 @@ extension on MalQueries {
 
   Future<Map<String, List<Media>>> _getAnimeList({bool force = false}) async {
     final cacheKey = MalQueries.animePageCacheKey;
-    if (force) {
-      ApiCacheManager.instance.invalidatePrefix('mal_anime_page');
-    }
     final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(cacheKey);
     Map<String, List<Media>>? cachedMap;
     if (cached != null) {
@@ -120,9 +117,6 @@ extension on MalQueries {
   }
 
   Future<Map<String, List<Media>>> _getMangaList({bool force = false}) async {
-    if (force) {
-      ApiCacheManager.instance.invalidatePrefix('mal_manga_page');
-    }
     final cached = ApiCacheManager.instance.get<Map<String, dynamic>>('mal_manga_page');
     Map<String, List<Media>>? cachedMap;
     if (cached != null) {

@@ -1,7 +1,28 @@
 part of '../AnilistQueries.dart';
 
 extension GetStudioDetails on AnilistQueries {
-  Future<studio?> _getStudioDetails(int studioId, {String? studioName}) async {
+  Future<studio?> _getStudioDetails(int studioId, {String? studioName, bool force = false}) async {
+    final cacheKey = 'anilist_studio_details_${Anilist.adult}_$studioId';
+    if (!force) {
+      final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(cacheKey);
+      if (cached != null) {
+        try {
+          final rawMedia = cached['media'] as Map<String, dynamic>?;
+          final mediaMap = rawMedia != null
+              ? MediaMapWrapper.fromJson(rawMedia).mediaMap
+              : <String, List<Media>>{};
+          return studio(
+            id: cached['id'] as int? ?? studioId,
+            name: cached['name'] as String?,
+            isAnimationStudio: cached['isAnimationStudio'] as bool?,
+            siteUrl: cached['siteUrl'] as String?,
+            favourites: cached['favourites'] as int?,
+            media: mediaMap,
+          );
+        } catch (_) {}
+      }
+    }
+
     const query = """
 query (\$id: Int, \$page: Int) {
   Studio(id: \$id) {
@@ -147,7 +168,7 @@ query (\$id: Int, \$page: Int) {
         yearMedia['CANCELLED'] = cancelled;
       }
 
-      return studio(
+      final result = studio(
         id: studioId,
         name: resolvedName,
         isAnimationStudio: isAnim,
@@ -155,6 +176,23 @@ query (\$id: Int, \$page: Int) {
         favourites: favs,
         media: yearMedia,
       );
+      if (yearMedia.isNotEmpty) {
+        try {
+          ApiCacheManager.instance.set(
+            cacheKey,
+            {
+              'id': result.id,
+              'name': result.name,
+              'isAnimationStudio': result.isAnimationStudio,
+              'siteUrl': result.siteUrl,
+              'favourites': result.favourites,
+              'media': MediaMapWrapper(mediaMap: yearMedia).toJson(),
+            },
+            ttl: const Duration(minutes: 30),
+          );
+        } catch (_) {}
+      }
+      return result;
     } catch (e) {
       debugPrint("Error in _getStudioDetails: $e");
       return null;

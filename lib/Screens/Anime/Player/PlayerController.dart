@@ -296,13 +296,23 @@ class _PlayerControllerState extends State<PlayerController> {
     });
   }
 
-  Future<void> _saveProgress(int currentProgress) async {
+  int _lastSavedProgressSec = -1;
+  String? _lastSavedKey;
+
+  Future<void> _saveProgress(int currentProgress, {bool force = false}) async {
     if (!mounted) return;
     var sourceName = MediaService.serviceForMedia(
       media,
       context.currentService(listen: false),
     ).getName;
     var key = "${media.id}-${currentEpisode.episodeNumber}-$sourceName";
+    if (!force &&
+        _lastSavedKey == key &&
+        (currentProgress - _lastSavedProgressSec).abs() < 3) {
+      return;
+    }
+    _lastSavedKey = key;
+    _lastSavedProgressSec = currentProgress;
     var maxProgress = controller.maxTime.value;
     saveCustomData<int>("$key-current", currentProgress);
     saveCustomData<int>("$key-max", maxProgress.inSeconds);
@@ -310,6 +320,10 @@ class _PlayerControllerState extends State<PlayerController> {
 
   @override
   void dispose() {
+    final pos = controller.currentTime.value.inSeconds;
+    if (pos > 0) {
+      _saveProgress(pos, force: true);
+    }
     _cancelControllerSubscriptions();
     super.dispose();
   }

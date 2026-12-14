@@ -6,8 +6,7 @@ extension on AnilistQueries {
   Future<bool> _getUserData({bool force = false}) async {
     if (!force &&
         Anilist.isInitialized.value == true &&
-        Anilist.episodesWatched != null &&
-        Anilist.bg.value.isNotEmpty) {
+        Anilist.episodesWatched != null) {
       return true;
     }
     if (Anilist.token.value.isEmpty) {

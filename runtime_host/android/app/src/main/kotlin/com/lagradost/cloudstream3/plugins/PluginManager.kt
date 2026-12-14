@@ -273,21 +273,19 @@ object PluginManager {
                 }
             }
 
-            if (pluginData == null || pluginData.internalName.isBlank()) {
-                updatePluginData(
-                    PluginData(
-                        internalName = resolvedName,
-                        name = resolvedName,
-                        tvTypes = manifest.tvTypes ?: emptyList(),
-                        version = manifest.version,
-                        url = pluginData?.url ?: "",
-                        iconUrl = pluginData?.iconUrl ?: "",
-                        filePath = filePath,
-                        isDisabled = false,
-                        isDownloaded = true
-                    )
+            updatePluginData(
+                PluginData(
+                    internalName = resolvedName,
+                    name = resolvedName,
+                    tvTypes = manifest.tvTypes ?: emptyList(),
+                    version = manifest.version,
+                    url = pluginData?.url ?: "",
+                    iconUrl = pluginData?.iconUrl ?: "",
+                    filePath = filePath,
+                    isDisabled = false,
+                    isDownloaded = true
                 )
-            }
+            )
 
             return true
 

@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <dlfcn.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <string>
 #include <vector>
 
@@ -508,28 +509,39 @@ void RunOnJvm(void (^body)(JNIEnv *env, NSString **result, NSError **error),
   }];
 }
 
-// Concurrent queue for `call`. The single bootstrap thread would serialize
-// every extension request across all backends (M-Extension-Server gets
-// concurrency from NanoHTTPD's worker pool). Instead each call attaches a
-// fresh JNI thread, runs, and detaches; same-source calls still serialize
-// inside `Server.handleEmbedded` (`withSourceLock`), different sources run in
-// parallel. The VM is never *created* here — `EmbeddedJvmStart` (bootstrap
-// thread) must have run first, which the Dart side awaits.
-dispatch_queue_t EmbeddedJvmCallQueue() {
-  static dispatch_queue_t queue;
-  static dispatch_once_t onceToken;
-  dispatch_once(&onceToken, ^{
-    queue = dispatch_queue_create(
-        "com.weebverse.extension_bridge.embedded-jvm.call",
-        DISPATCH_QUEUE_CONCURRENT);
-  });
-  return queue;
+void *JvmCallThreadEntry(void *arg) {
+  dispatch_block_t block = (__bridge_transfer dispatch_block_t)arg;
+  @autoreleasepool {
+    if (block != nil) {
+      block();
+    }
+  }
+  return nullptr;
+}
+
+void SpawnJvmCallThread(dispatch_block_t block) {
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr) == 0) {
+    // Match the 8 MiB stack required by OpenJDK Zero interpreter on iOS.
+    pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    void *retained = (__bridge_retained void *)[block copy];
+    pthread_t thread = 0;
+    if (pthread_create(&thread, &attr, JvmCallThreadEntry, retained) == 0) {
+      pthread_attr_destroy(&attr);
+      return;
+    }
+    (__bridge_transfer dispatch_block_t)retained;
+    pthread_attr_destroy(&attr);
+  }
+  // Fallback to bootstrap 8 MiB NSThread if pthread creation fails.
+  [EmbeddedJvmThread() enqueueBlock:block];
 }
 
 void AttachInvokeDetach(void (^body)(JNIEnv *env, NSString **result,
                                      NSError **error),
                         EmbeddedJvmResultCompletion completion) {
-  dispatch_async(EmbeddedJvmCallQueue(), ^{
+  SpawnJvmCallThread(^{
     @autoreleasepool {
       NSError *error = nil;
       NSString *result = nil;

@@ -239,11 +239,12 @@ void initDeepLinkListener() async {
 }
 
 void _handleDeepLink(Uri uri) {
-  if (uri.host != "add-repo") return;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'cloudstreamrepo' && uri.host != "add-repo") return;
   bool isRepoAdded = false;
   final manager = Get.find<ExtensionManager>().managers;
   for (final handler in manager) {
-    if (handler.schemes.contains(uri.scheme.toLowerCase())) {
+    if (handler.schemes.contains(scheme)) {
       handler.handleSchemes(uri);
       isRepoAdded = true;
       break;

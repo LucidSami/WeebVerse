@@ -117,7 +117,7 @@ class _ListEditorDialogState extends State<ListEditorDialog> {
     try {
       Media? fetched = await Anilist.query?.getMedia(widget.media.id, mal: widget.media.mal);
 
-      if ((fetched == null || fetched.userStatus == null) &&
+      if (fetched == null &&
           Anilist.userid != null &&
           Anilist.userid! > 0) {
         final mediaListRes = await Anilist.executeQuery<MediaResponse>('''

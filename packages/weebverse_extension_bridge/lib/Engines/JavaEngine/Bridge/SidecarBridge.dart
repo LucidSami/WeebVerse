@@ -49,11 +49,13 @@ class SidecarBridge implements JavaBridge {
     unawaited(_process!.stdin.done.catchError((_) {}));
 
     _stdoutSub = _process!.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen(_handleLine);
 
-    _process!.stderr.transform(utf8.decoder).listen((line) {
+    _process!.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen((line) {
       Logger.log('[SIDECAR] $line');
     });
 

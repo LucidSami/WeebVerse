@@ -42,16 +42,6 @@ extension on AnilistMutations {
     }
 
     await _editList(media);
-    final homeRx = Refresh.activity[RefreshId.Anilist.homePage];
-    if (homeRx != null) {
-      homeRx.value = true;
-      homeRx.refresh();
-    }
-    final mediaRx = Refresh.activity[media.id];
-    if (mediaRx != null) {
-      mediaRx.value = true;
-      mediaRx.refresh();
-    }
     snackString("Setting progress to ${media.userProgress}");
   }
 }

@@ -41,23 +41,11 @@ class Parser {
         let i = 0;
         let textStart = 0;
         const len = this.buffer.length;
-        let insideQuote = null;
 
         while (i < len) {
             const ch = this.buffer[i];
 
-            // Track string literals
-            if ((ch === '"' || ch === "'")) {
-                if (insideQuote === ch) {
-                    insideQuote = null;
-                } else if (insideQuote === null) {
-                    insideQuote = ch;
-                }
-                i++;
-                continue;
-            }
-
-            if (ch === '<' && insideQuote === null) {
+            if (ch === '<') {
                 // Emit any text before the tag
                 if (i > textStart && this.options.ontext) {
                     const text = this.buffer.slice(textStart, i);
@@ -92,6 +80,7 @@ class Parser {
                 let attrValue = '';
                 let readingAttrName = true;
                 let inAttrQuote = null;
+                let isSelfClosingTag = false;
 
                 while (i < len && this.buffer[i] !== '>') {
                     const c = this.buffer[i];
@@ -104,24 +93,18 @@ class Parser {
 
                     // Handle self-closing tag
                     if (c === '/' && this.buffer[i + 1] === '>') {
-                        if (!isClosing && this.options.onselfclosingtag) {
-                            this.options.onselfclosingtag();
-                        }
-                        i += 2;
-                        textStart = i;
-                        if (this.options.onopentag) {
-                            this.options.onopentag(tagName, attrs);
-                        }
-                        if (this.options.onopentagend) {
-                            this.options.onopentagend();
-                        }
-                        continue;
+                        isSelfClosingTag = true;
+                        break;
                     }
 
                     // Parse attribute name
                     let attrStart = i;
-                    while (i < len && /[^\\s=>]/.test(this.buffer[i])) i++;
+                    while (i < len && /[^\\s=>/]/.test(this.buffer[i])) i++;
                     attrName = this.buffer.slice(attrStart, i);
+                    if (!attrName) {
+                        i++;
+                        continue;
+                    }
 
                     // Skip whitespace after name
                     while (i < len && /\\s/.test(this.buffer[i])) i++;
@@ -167,8 +150,23 @@ class Parser {
                     }
                 }
 
+                if (isSelfClosingTag) {
+                    i += 2; // skip '/>'
+                    if (!isClosing && this.options.onselfclosingtag) {
+                        this.options.onselfclosingtag();
+                    }
+                    if (!isClosing && this.options.onopentag) {
+                        this.options.onopentag(tagName, attrs);
+                    }
+                    if (this.options.onopentagend) {
+                        this.options.onopentagend();
+                    }
+                    textStart = i;
+                    continue;
+                }
+
                 // Closing normal tag '>'
-                i++; // skip '>'
+                if (i < len && this.buffer[i] === '>') i++; // skip '>'
 
                 if (!isClosing && this.options.onopentag) {
                     this.options.onopentag(tagName, attrs);

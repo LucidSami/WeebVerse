@@ -21,6 +21,7 @@ actual object ExtensionLoader {
     // ConcurrentHashMap: loadExtension writes plugins[...] and the conversion
     // now runs a few files at a time.
     actual var plugins: MutableMap<String, LoadedPlugin> = ConcurrentHashMap()
+    private val loadedJarPaths = ConcurrentHashMap.newKeySet<String>()
 
     @Synchronized  // two concurrent getInstalled* polls raced APK->jar conversion
     actual fun loadExtensions(path: String) {
@@ -75,6 +76,7 @@ actual object ExtensionLoader {
                             file.absolutePath,
                             jarFile.absolutePath
                         )
+                        PackageTools.invalidateClassLoader(jarFile.absolutePath)
                     }
                 }
 
@@ -89,6 +91,7 @@ actual object ExtensionLoader {
                             target = jarFile,
                             overwrite = true
                         )
+                        PackageTools.invalidateClassLoader(jarFile.absolutePath)
                     }
                 }
 
@@ -97,6 +100,7 @@ actual object ExtensionLoader {
                 }
             }
 
+            loadedJarPaths.add(jarFile.absolutePath)
             val loader = PackageTools.getClassLoader(
                 jarFile.absolutePath
             )
@@ -158,6 +162,8 @@ actual object ExtensionLoader {
         }
         extractorApis.clear()
         plugins.clear()
+        loadedJarPaths.forEach { PackageTools.invalidateClassLoader(it) }
+        loadedJarPaths.clear()
 
         Logger.log("Unloaded all plugins")
     }

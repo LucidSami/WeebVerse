@@ -177,7 +177,7 @@ class MalController extends BaseServiceData {
     if (malToken == null || malToken.refreshToken.isEmpty) {
       throw Exception('Failed to load refresh token');
     }
-    final response = await http.post(
+    final response = await _client.post(
       Uri.parse('https://myanimelist.net/v1/oauth2/token'),
       body: {
         'client_id': MalStrings.clientId,
@@ -201,6 +201,7 @@ class MalController extends BaseServiceData {
     }
   }
 
+  static final http.Client _client = http.Client();
   final rateLimiter = RateLimiter();
 
   Future<T?> executeQuery<T>(
@@ -221,19 +222,22 @@ class MalController extends BaseServiceData {
             ? MalPriority.high
             : MalPriority.normal);
 
+    var targetUrl = url;
+    if (adult) {
+      final parsedUri = Uri.tryParse(targetUrl);
+      if (parsedUri == null || !parsedUri.queryParameters.containsKey('nsfw')) {
+        final op = (parsedUri != null && parsedUri.queryParameters.isNotEmpty)
+            ? "&"
+            : "?";
+        targetUrl = "$targetUrl${op}nsfw=1";
+      }
+    }
+
     for (int attempt = 1; attempt <= 3; attempt++) {
       try {
         await getToken();
 
-        if (adult) {
-          final parsedUri = Uri.tryParse(url);
-          final op = (parsedUri != null && parsedUri.queryParameters.isNotEmpty)
-              ? "&"
-              : "?";
-          url = "$url${op}nsfw=1";
-        }
-
-        final isAuthorizedEndpoint = url.contains("@me");
+        final isAuthorizedEndpoint = targetUrl.contains("@me");
         if (isAuthorizedEndpoint && token.value.isEmpty) {
           // User is not logged into MAL; authorized endpoints cannot succeed
           return null;
@@ -251,8 +255,8 @@ class MalController extends BaseServiceData {
         }
 
         final response = await rateLimiter.run(
-          () => http.get(
-            Uri.parse(url),
+          () => _client.get(
+            Uri.parse(targetUrl),
             headers: reqHeaders,
           ),
           priority: effectivePriority,
@@ -271,7 +275,6 @@ class MalController extends BaseServiceData {
           rateLimiter.setCooldown(Duration(seconds: waitSec));
           _showThrottledMalToast("MAL rate limit reached. Waiting ${waitSec}s...");
           if (attempt < 3) {
-            await Future.delayed(Duration(seconds: waitSec));
             continue;
           } else {
             return null;
@@ -280,14 +283,14 @@ class MalController extends BaseServiceData {
 
         // If token expired / unauthorized (401), attempt to refresh token once and retry
         if (response.statusCode == 401 && token.value.isNotEmpty) {
-          debugPrint("MAL query returned 401 for $url. Attempting token refresh...");
+          debugPrint("MAL query returned 401 for $targetUrl. Attempting token refresh...");
           try {
             final refreshed = await refreshToken();
             if (refreshed != null) {
               reqHeaders["Authorization"] = "Bearer ${refreshed.accessToken}";
               final retryRes = await rateLimiter.run(
-                () => http.get(
-                  Uri.parse(url),
+                () => _client.get(
+                  Uri.parse(targetUrl),
                   headers: reqHeaders,
                 ),
                 priority: MalPriority.high,
@@ -349,11 +352,11 @@ class MalController extends BaseServiceData {
         final response = await rateLimiter.run(
           () async {
             if (method.toUpperCase() == 'DELETE') {
-              return await http.delete(uri, headers: reqHeaders);
+              return await _client.delete(uri, headers: reqHeaders);
             } else if (method.toUpperCase() == 'PATCH') {
-              return await http.patch(uri, headers: reqHeaders, body: body);
+              return await _client.patch(uri, headers: reqHeaders, body: body);
             } else {
-              return await http.put(uri, headers: reqHeaders, body: body);
+              return await _client.put(uri, headers: reqHeaders, body: body);
             }
           },
           priority: MalPriority.high,
@@ -369,7 +372,6 @@ class MalController extends BaseServiceData {
           rateLimiter.setCooldown(Duration(seconds: waitSec));
           _showThrottledMalToast("MAL rate limit reached. Waiting ${waitSec}s...");
           if (attempt < 3) {
-            await Future.delayed(Duration(seconds: waitSec));
             continue;
           }
           return response;
@@ -384,9 +386,11 @@ class MalController extends BaseServiceData {
               final retryRes = await rateLimiter.run(
                 () async {
                   if (method.toUpperCase() == 'DELETE') {
-                    return await http.delete(uri, headers: reqHeaders);
+                    return await _client.delete(uri, headers: reqHeaders);
+                  } else if (method.toUpperCase() == 'PATCH') {
+                    return await _client.patch(uri, headers: reqHeaders, body: body);
                   } else {
-                    return await http.put(uri, headers: reqHeaders, body: body);
+                    return await _client.put(uri, headers: reqHeaders, body: body);
                   }
                 },
                 priority: MalPriority.high,
@@ -497,15 +501,16 @@ class RateLimiter {
   }
 
   Future<T> _executeWithThrottling<T>(Future<T> Function() action) async {
-    // 1. Wait for 429 cooldown if active
-    if (_cooldownUntil != null) {
+    // 1. Wait for 429 cooldown monotonically even if extended while sleeping
+    while (_cooldownUntil != null) {
       final now = DateTime.now();
       if (_cooldownUntil!.isAfter(now)) {
         final waitDuration = _cooldownUntil!.difference(now) + const Duration(milliseconds: 100);
         debugPrint("RateLimiter: Cooldown active, waiting ${waitDuration.inMilliseconds}ms");
         await Future.delayed(waitDuration);
+      } else {
+        _cooldownUntil = null;
       }
-      _cooldownUntil = null;
     }
 
     // 2. Sliding window per-minute limit check (60 requests per 60 seconds)

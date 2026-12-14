@@ -200,7 +200,14 @@ class SettingsExtensionsScreenState extends BaseSettingsScreen {
       )
       ..setPositiveButton(
         getString.ok,
-        () async => await manager.addRepo(text, type).drain(),
+        () async {
+          try {
+            await manager.addRepo(text, type).drain();
+            snackString('Added repository');
+          } catch (e) {
+            snackString('Failed to add repository: $e');
+          }
+        },
       )
       ..show();
   }

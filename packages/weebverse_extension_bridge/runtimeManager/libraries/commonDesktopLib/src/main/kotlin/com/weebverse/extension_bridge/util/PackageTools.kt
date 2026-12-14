@@ -82,42 +82,50 @@ object PackageTools {
 
         val parsed = ApkFile(apk)
 
-        val packageInfo = ApkParsers.getMetaInfo(apk).toPackageInfo(apk).apply {
-            val dbFactory = DocumentBuilderFactory.newInstance()
-            val dBuilder = dbFactory.newDocumentBuilder()
-            val doc =
-                parsed.manifestXml.byteInputStream().use {
-                    dBuilder.parse(it)
-                }
+        try {
+            val packageInfo = ApkParsers.getMetaInfo(apk).toPackageInfo(apk).apply {
+                val dbFactory = DocumentBuilderFactory.newInstance()
+                val dBuilder = dbFactory.newDocumentBuilder()
+                val doc =
+                    parsed.manifestXml.byteInputStream().use {
+                        dBuilder.parse(it)
+                    }
 
-            applicationInfo.metaData =
-                Bundle().apply {
-                    val appTag = doc.getElementsByTagName("application").item(0)
+                applicationInfo.metaData =
+                    Bundle().apply {
+                        val appTag = doc.getElementsByTagName("application").item(0)
 
-                    appTag
-                        ?.childNodes
-                        ?.toList()
-                        .orEmpty()
-                        .asSequence()
-                        .filter { it.nodeType == Node.ELEMENT_NODE }
-                        .map { it as Element }
-                        .filter { it.tagName == "meta-data" }
-                        .forEach {
-                            putString(
-                                it.attributes.getNamedItem("android:name").nodeValue,
-                                it.attributes.getNamedItem("android:value").nodeValue,
-                            )
-                        }
-                }
+                        appTag
+                            ?.childNodes
+                            ?.toList()
+                            .orEmpty()
+                            .asSequence()
+                            .filter { it.nodeType == Node.ELEMENT_NODE }
+                            .map { it as Element }
+                            .filter { it.tagName == "meta-data" }
+                            .forEach {
+                                val metaName = it.attributes?.getNamedItem("android:name")?.nodeValue
+                                val metaValue = it.attributes?.getNamedItem("android:value")?.nodeValue
+                                    ?: it.attributes?.getNamedItem("android:resource")?.nodeValue
+                                if (!metaName.isNullOrEmpty() && metaValue != null) {
+                                    putString(metaName, metaValue)
+                                }
+                            }
+                    }
 
-            signatures =
-                parsed.apkSingers
-                    .flatMap { it.certificateMetas }
-                    .map { Signature(it.data) }
-                    .toTypedArray()
+                signatures = runCatching {
+                    parsed.apkSingers
+                        .flatMap { it.certificateMetas }
+                        .map { Signature(it.data) }
+                        .toTypedArray()
+                }.getOrDefault(emptyArray())
+            }
+
+            return ApkInfo(packageInfo, parsed)
+        } catch (t: Throwable) {
+            runCatching { parsed.close() }
+            throw t
         }
-
-        return ApkInfo(packageInfo, parsed)
     }
 
 
@@ -245,6 +253,7 @@ object PackageTools {
         )
 
         try {
+            val assetsRootPath = assetsFolder.canonicalFile.toPath()
             ZipInputStream(apkFile.inputStream()).use { zip ->
                 generateSequence { zip.nextEntry }.forEach { entry ->
                     if (
@@ -257,16 +266,20 @@ object PackageTools {
                                 )
                     ) {
                         val out = File(assetsFolder, entry.name)
+                        if (!out.canonicalFile.toPath().startsWith(assetsRootPath)) {
+                            return@forEach
+                        }
                         out.parentFile.mkdirs()
                         FileOutputStream(out).use { zip.copyTo(it) }
                     }
                 }
             }
 
+            val writtenEntries = HashSet<String>()
             ZipInputStream(jarFile.inputStream()).use { jarIn ->
                 ZipOutputStream(Files.newOutputStream(tempJarPath)).use { jarOut ->
                     generateSequence { jarIn.nextEntry }.forEach { entry ->
-                        if (!entry.name.startsWith("META-INF/")) {
+                        if (!entry.name.startsWith("META-INF/") && writtenEntries.add(entry.name)) {
                             jarOut.putNextEntry(ZipEntry(entry.name))
                             jarIn.copyTo(jarOut)
                         }
@@ -275,9 +288,11 @@ object PackageTools {
                     assetsFolder.walkTopDown().forEach { file ->
                         if (file.isFile) {
                             val name = file.relativeTo(assetsFolder).path.replace("\\", "/")
-                            jarOut.putNextEntry(ZipEntry(name))
-                            file.inputStream().use { it.copyTo(jarOut) }
-                            jarOut.closeEntry()
+                            if (writtenEntries.add(name)) {
+                                jarOut.putNextEntry(ZipEntry(name))
+                                file.inputStream().use { it.copyTo(jarOut) }
+                                jarOut.closeEntry()
+                            }
                         }
                     }
                 }

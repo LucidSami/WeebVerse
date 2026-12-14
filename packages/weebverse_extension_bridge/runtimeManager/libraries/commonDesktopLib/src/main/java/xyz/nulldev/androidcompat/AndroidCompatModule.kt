@@ -37,6 +37,12 @@ fun androidCompatModule(root: File): Module =
         single { CustomContext() }
 
         single<Context> { get<CustomContext>() }
+
+        single<KcefWebViewProvider.InitBrowserHandler> {
+            object : KcefWebViewProvider.InitBrowserHandler {
+                override fun init(provider: KcefWebViewProvider) {}
+            }
+        }
     }.apply {
         init()
     }

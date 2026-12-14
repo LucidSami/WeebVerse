@@ -52,9 +52,16 @@ class JsPreferences {
       if (key == null || key.isEmpty) return def ?? '';
 
       try {
-        // 1. User configured preference
-        final userVal = getSourcePreferenceStringValue(source?.id ?? '', key, '');
-        if (userVal.isNotEmpty) return userVal;
+        // 1. User configured preference from UI
+        final uiPref = getUserPreferenceValue(source?.id ?? '', key);
+        if (uiPref != null) {
+          final uiStr = uiPref.toString();
+          if (uiStr.isNotEmpty) return uiStr;
+        }
+
+        // 2. Stored JS preference (read-only so missing keys aren't polluted)
+        final userVal = readSourcePreferenceStringValue(source?.id ?? '', key);
+        if (userVal != null && userVal.isNotEmpty) return userVal;
 
         // 2. Pre-extracted default preference
         if (defaultPreferences.containsKey(key)) {

@@ -319,8 +319,14 @@ class MediaKitPlayer extends BaseVideoPlayer {
             : AudioTrack(audioUri, language, language, uri: false),
       );
 
+  final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
+
   @override
   void dispose() {
+    for (final sub in _playerSubscriptions) {
+      sub.cancel();
+    }
+    _playerSubscriptions.clear();
     super.dispose();
     player.dispose();
     scheduleTorrentCleanup();
@@ -329,17 +335,21 @@ class MediaKitPlayer extends BaseVideoPlayer {
 
   @override
   void listenToPlayerStream() {
-    videoController.player.stream.position.listen(currentTime.call);
-    videoController.player.stream.duration.listen(maxTime.call);
-    videoController.player.stream.buffer.listen(bufferingTime.call);
-    videoController.player.stream.completed.listen(isCompleted.call);
-    videoController.player.stream.playing.listen(isPlaying.call);
-    videoController.player.stream.subtitle.listen(
-      (lines) => updateSubtitleCues(lines),
-    );
-    videoController.player.stream.rate.listen(currentSpeed.call);
-
-    videoController.player.stream.tracks.listen((e) {
+    for (final sub in _playerSubscriptions) {
+      sub.cancel();
+    }
+    _playerSubscriptions.clear();
+    _playerSubscriptions.addAll([
+      videoController.player.stream.position.listen(currentTime.call),
+      videoController.player.stream.duration.listen(maxTime.call),
+      videoController.player.stream.buffer.listen(bufferingTime.call),
+      videoController.player.stream.completed.listen(isCompleted.call),
+      videoController.player.stream.playing.listen(isPlaying.call),
+      videoController.player.stream.subtitle.listen(
+        (lines) => updateSubtitleCues(lines),
+      ),
+      videoController.player.stream.rate.listen(currentSpeed.call),
+      videoController.player.stream.tracks.listen((e) {
       subtitles.value = e.subtitle;
       audios.value = e.audio;
 
@@ -368,10 +378,11 @@ class MediaKitPlayer extends BaseVideoPlayer {
       }
 
       _updateSubtitleTrack(videoController.player.state.track.subtitle);
-    });
-    videoController.player.stream.track.listen((e) {
-      _updateSubtitleTrack(e.subtitle);
-    });
+      }),
+      videoController.player.stream.track.listen((e) {
+        _updateSubtitleTrack(e.subtitle);
+      }),
+    ]);
 
     if (videoController.player.platform is NativePlayer) {
       observeNativePropertyBool("paused-for-cache", (value) async {

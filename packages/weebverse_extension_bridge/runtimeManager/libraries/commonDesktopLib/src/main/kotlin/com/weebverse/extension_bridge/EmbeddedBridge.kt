@@ -107,11 +107,11 @@ object EmbeddedBridge {
 
     // Hand-rolled so the shim JAR needs no JSON library on its classpath.
     private fun errorEnvelope(message: String, trace: String?): String {
-        val sb = StringBuilder("""{"success":false,"error":""")
+        val sb = StringBuilder("{\"success\":false,\"error\":\"")
         appendEscaped(sb, message)
         sb.append('"')
         if (trace != null) {
-            sb.append(""","trace":"""")
+            sb.append(",\"trace\":\"")
             appendEscaped(sb, trace)
             sb.append('"')
         }

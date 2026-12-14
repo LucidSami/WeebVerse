@@ -280,7 +280,9 @@ class MediaPlayerState extends State<MediaPlayer>
   bool _progressUpdated = false;
 
   void updateProgress({bool force = false}) {
-    if (_progressUpdated && !force) return;
+    // Never fire a second remote sync for an episode already synced in this player session.
+    // `force: true` only bypasses the >80% duration check when `_progressUpdated` is still false.
+    if (_progressUpdated) return;
     var current = videoPlayerController.currentTime.value.inSeconds;
     var total = videoPlayerController.maxTime.value.inSeconds;
     if (total <= 0 && !force) return;

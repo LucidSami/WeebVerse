@@ -36,6 +36,23 @@ class MSource extends Source {
     final base = Source.fromJson(json);
     final isLnReader = json['site'] != null && json['url'] != null && json['sourceCodeLanguage'] == null;
 
+    SourceCodeLanguage parseLang(dynamic raw) {
+      if (raw is int && raw >= 0 && raw < SourceCodeLanguage.values.length) {
+        return SourceCodeLanguage.values[raw];
+      }
+      if (raw is String) {
+        final lower = raw.toLowerCase();
+        for (final val in SourceCodeLanguage.values) {
+          if (val.name.toLowerCase() == lower) return val;
+        }
+        final idx = int.tryParse(raw);
+        if (idx != null && idx >= 0 && idx < SourceCodeLanguage.values.length) {
+          return SourceCodeLanguage.values[idx];
+        }
+      }
+      return SourceCodeLanguage.dart;
+    }
+
     return MSource(
       id: base.id,
       name: base.name,
@@ -56,7 +73,7 @@ class MSource extends Source {
       headers: json['headers'],
       sourceCodeLanguage: isLnReader
           ? SourceCodeLanguage.lnreader
-          : SourceCodeLanguage.values[json['sourceCodeLanguage'] ?? 0],
+          : parseLang(json['sourceCodeLanguage']),
     );
   }
 

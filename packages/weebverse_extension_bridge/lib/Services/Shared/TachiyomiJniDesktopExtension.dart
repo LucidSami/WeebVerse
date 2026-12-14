@@ -7,6 +7,7 @@ import '../../Logger.dart';
 import '../../weebverse_extension_bridge.dart';
 import 'PackagedSource.dart';
 import 'TachiyomiRepo.dart';
+import 'ZipValidation.dart';
 
 /// `installSource` / `updateSource` / `uninstallSource` for the desktop
 /// (JVM-sidecar) Tachiyomi backends — Aniyomi, IReader and Tsundoku.
@@ -32,36 +33,79 @@ mixin TachiyomiJniDesktopExtension on Extension {
         useCustomPath: true,
       );
 
+  final Map<String, Stream<double>> _installsInFlight = {};
+  final Set<String> _inFlightPackageFiles = {};
+
+  bool isPackageFileInFlight(String fileName) =>
+      _inFlightPackageFiles.contains(fileName);
+
   @override
   Stream<double> installSource(Source source) {
-    return progressStream((report) async {
-      final s = source as PackagedSource;
-      final type = source.itemType!;
+    final s = source as PackagedSource;
+    final inFlightKey = s.pkgName?.isNotEmpty == true
+        ? '${s.itemType?.name ?? ''}:${s.pkgName}'
+        : (s.id ?? s.apkName ?? s.name ?? '');
 
-      final downloadUrl = s.apkUrl;
-      if (downloadUrl == null || downloadUrl.isEmpty) {
-        throw Exception("APK URL missing");
+    if (inFlightKey.isNotEmpty) {
+      final existing = _installsInFlight[inFlightKey];
+      if (existing != null) return existing;
+    }
+
+    final stream = progressStream((report) async {
+      try {
+        await _installSourceImpl(s, report);
+      } finally {
+        if (inFlightKey.isNotEmpty) {
+          _installsInFlight.remove(inFlightKey);
+        }
       }
+    });
 
-      final fileName =
-          s.apkName ?? s.pkgName ?? p.basename(Uri.parse(downloadUrl).path);
-      if (fileName.isEmpty) {
-        throw Exception("Can't determine a file name for ${s.name}");
-      }
+    if (inFlightKey.isNotEmpty) {
+      _installsInFlight[inFlightKey] = stream;
+    }
+    return stream;
+  }
 
-      final dir = await _extensionsDir(type);
-      final file = File(p.join(dir!.path, fileName));
+  Future<void> _installSourceImpl(
+    PackagedSource s,
+    void Function(double) report,
+  ) async {
+    final type = s.itemType!;
 
-      // Capture the path of the version currently on disk (if any) before we
-      // overwrite the field, so a rename between versions doesn't orphan a
-      // jar.
-      final oldApkPath = s.apkPath;
+    final downloadUrl = s.apkUrl;
+    if (downloadUrl == null || downloadUrl.isEmpty) {
+      throw Exception("APK URL missing");
+    }
 
-      final progressId = s.id;
-      if (progressId != null) {
-        state(type).installProgress[progressId] = 0.0;
-      }
+    final urlBaseName = p.basename(Uri.parse(downloadUrl).path);
+    var fileName = s.apkName ??
+        (s.pkgName != null && s.pkgName!.isNotEmpty
+            ? '${s.pkgName}.apk'
+            : urlBaseName);
+    fileName = p.basename(fileName.split('?').first);
+    if (fileName.isEmpty) {
+      throw Exception("Can't determine a file name for ${s.name}");
+    }
+    if (!fileName.toLowerCase().endsWith('.apk')) {
+      fileName = '$fileName.apk';
+    }
 
+    final dir = await _extensionsDir(type);
+    if (dir == null) {
+      throw Exception("Failed to resolve extension directory");
+    }
+    await dir.create(recursive: true);
+    final file = File(p.join(dir.path, fileName));
+
+    final oldApkPath = s.apkPath;
+    final progressId = s.id;
+    if (progressId != null) {
+      state(type).installProgress[progressId] = 0.0;
+    }
+
+    _inFlightPackageFiles.add(fileName);
+    try {
       try {
         await downloadPackageFile(
           repoClient,
@@ -83,6 +127,23 @@ mixin TachiyomiJniDesktopExtension on Extension {
         }
       }
 
+      if (!await hasZipSignature(file)) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+        throw Exception('Downloaded extension is not a valid APK archive');
+      }
+
+      // Delete stale converted jar for this package so dex2jar rebuilds cleanly
+      if (s.pkgName != null && s.pkgName!.isNotEmpty) {
+        final staleJar = File(p.join(dir.path, 'jar', '${s.pkgName}.jar'));
+        if (await staleJar.exists()) {
+          try {
+            await staleJar.delete();
+          } catch (_) {}
+        }
+      }
+
       s.apkPath = file.path;
 
       if (oldApkPath != null && oldApkPath != file.path) {
@@ -94,18 +155,42 @@ mixin TachiyomiJniDesktopExtension on Extension {
       }
 
       await fetchInstalledExtensions(type);
+      final installed = state(type).installed.value;
+      final didLoad = installed.any((inst) {
+        if (inst is PackagedSource) {
+          if (inst.apkPath == file.path) return true;
+          if (s.pkgName != null &&
+              s.pkgName!.isNotEmpty &&
+              inst.pkgName == s.pkgName) {
+            return true;
+          }
+        }
+        return s.id != null && inst.id == s.id;
+      });
+
+      if (!didLoad) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+        throw Exception(
+          'Failed to load ${s.name ?? fileName} in desktop runtime',
+        );
+      }
+
       final raw = state(type).rawAvailable.value;
       if (raw.isNotEmpty) {
         state(type).available.value = Extension.filterAvailableAgainstInstalled(
           raw,
-          state(type).installed.value,
+          installed,
         );
         detectUpdates(raw, type);
       } else {
         final avail = state(type).available;
         avail.value = avail.value.where((e) => e.id != s.id).toList();
       }
-    });
+    } finally {
+      _inFlightPackageFiles.remove(fileName);
+    }
   }
 
   @override
@@ -116,18 +201,39 @@ mixin TachiyomiJniDesktopExtension on Extension {
     final s = source as PackagedSource;
     final type = source.itemType!;
 
-    final apkFileName = s.apkPath != null
-        ? p.basename(s.apkPath!)
-        : (s.apkName ?? '${s.pkgName ?? s.id}.jar');
-
     final baseDir = await _extensionsDir(type);
-    final file = File(p.join(baseDir!.path, apkFileName));
+    if (baseDir == null) return;
 
-    if (await file.exists()) {
-      await file.delete();
-      Logger.log('Deleted private extension: ${s.name}');
-    } else {
-      Logger.log('Private extension file not found: ${s.name}');
+    final candidateNames = <String>{
+      if (s.apkPath != null) p.basename(s.apkPath!),
+      if (s.apkName != null) s.apkName!,
+      if (s.pkgName != null && s.pkgName!.isNotEmpty) '${s.pkgName}.apk',
+      if (s.id != null && s.id!.isNotEmpty) '${s.id}.apk',
+    };
+
+    var deleted = false;
+    for (final name in candidateNames) {
+      final file = File(p.join(baseDir.path, name));
+      if (await file.exists()) {
+        await file.delete();
+        deleted = true;
+        Logger.log('Deleted extension APK: ${file.path}');
+      }
+    }
+
+    if (s.pkgName != null && s.pkgName!.isNotEmpty) {
+      final jarFile = File(p.join(baseDir.path, 'jar', '${s.pkgName}.jar'));
+      if (await jarFile.exists()) {
+        await jarFile.delete();
+      }
+      final iconFile = File(p.join(baseDir.path, 'icons', '${s.pkgName}.png'));
+      if (await iconFile.exists()) {
+        await iconFile.delete();
+      }
+    }
+
+    if (!deleted) {
+      Logger.log('Extension APK file not found for uninstall: ${s.name}');
     }
 
     await fetchInstalledExtensions(type);

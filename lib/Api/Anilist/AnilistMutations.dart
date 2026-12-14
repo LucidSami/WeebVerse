@@ -35,30 +35,23 @@ class AnilistMutations extends Mutations {
   Future<void> editList(Media media, {List<String>? customList}) async {
     ApiCacheManager.instance.invalidate('anilist_home_page');
     await _editList(media, customList: customList);
-    Refresh.activity[RefreshId.Anilist.homePage]?.value = true;
-    Refresh.activity[RefreshId.Anilist.homePage]?.refresh();
-    Refresh.activity[media.id]?.value = true;
-    Refresh.activity[media.id]?.refresh();
+    Refresh.trigger(RefreshId.Anilist.homePage);
+    Refresh.trigger(media.id);
   }
 
   @override
   Future<void> deleteFromList(Media media) async {
     ApiCacheManager.instance.invalidate('anilist_home_page');
     await _deleteFromList(media);
-    Refresh.activity[RefreshId.Anilist.homePage]?.value = true;
-    Refresh.activity[RefreshId.Anilist.homePage]?.refresh();
-    Refresh.activity[media.id]?.value = true;
-    Refresh.activity[media.id]?.refresh();
+    Refresh.trigger(RefreshId.Anilist.homePage);
+    Refresh.trigger(media.id);
   }
 
   @override
   Future<void> setProgress(Media media, String episode) async {
     ApiCacheManager.instance.invalidate('anilist_home_page');
     await _setProgress(media, episode);
-    Refresh.activity[RefreshId.Anilist.homePage]?.value = true;
-    Refresh.activity[RefreshId.Anilist.homePage]?.refresh();
-    Refresh.activity[media.id]?.value = true;
-    Refresh.activity[media.id]?.refresh();
+    Refresh.trigger(media.id);
   }
 
   @override

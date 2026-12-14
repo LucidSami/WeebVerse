@@ -39,7 +39,7 @@ actual object AnimeExtensionLoader {
     private const val METADATA_HAS_CHANGELOG = "tachiyomi.animeextension.hasChangelog"
 
     const val LIB_VERSION_MIN = 12
-    const val LIB_VERSION_MAX = 16
+    const val LIB_VERSION_MAX = 17
 
     @Suppress("DEPRECATION")
     private val PACKAGE_FLAGS =
@@ -148,7 +148,7 @@ actual object AnimeExtensionLoader {
         }
 
         // Validate lib version
-        val libVersion = versionName.substringBeforeLast('.').toDoubleOrNull()
+        val libVersion = Regex("""^(\d+)""").find(versionName.trim())?.groupValues?.get(1)?.toDoubleOrNull()
         if (libVersion == null || libVersion < LIB_VERSION_MIN || libVersion > LIB_VERSION_MAX) {
 
             return AnimeLoadResult.Error

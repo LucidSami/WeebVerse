@@ -74,10 +74,26 @@ class MangayomiExtensions extends Extension {
   ) async {
     String? targetUrl = m.sourceCodeUrl;
     final raw = state(type).rawAvailable.value;
-    final matching = raw.cast<MSource>().where((s) => s.id == m.id).toList();
+    final matching = raw
+        .whereType<MSource>()
+        .where(
+          (s) =>
+              s.id == m.id ||
+              (s.name != null &&
+                  m.name != null &&
+                  s.name!.toLowerCase() == m.name!.toLowerCase()),
+        )
+        .toList();
+    MSource? repoEntry;
     if (matching.isNotEmpty) {
-      targetUrl = matching.first.sourceCodeUrl ?? targetUrl;
+      repoEntry = matching.first;
+      targetUrl = repoEntry.sourceCodeUrl ?? targetUrl;
     }
+
+    final ext = (repoEntry?.sourceCodeLanguage ?? m.sourceCodeLanguage) ==
+            SourceCodeLanguage.dart
+        ? 'dart'
+        : 'js';
 
     final candidates = <String>[];
     if (targetUrl != null && targetUrl.isNotEmpty) {
@@ -87,15 +103,19 @@ class MangayomiExtensions extends Extension {
         final name = m.name ?? '';
         final lang = m.lang ?? 'en';
         final typeStr = type.name;
-        candidates.add('${targetUrl}${typeStr}/src/$lang/$name.js');
-        candidates.add('${targetUrl}${typeStr}/src/$lang/${name.toLowerCase()}.js');
-        candidates.add('${targetUrl}${typeStr}/src/all/$name.js');
-        candidates.add('${targetUrl}${typeStr}/src/all/${name.toLowerCase()}.js');
-        candidates.add('${targetUrl}src/$lang/$name.js');
-        candidates.add('${targetUrl}src/$lang/${name.toLowerCase()}.js');
-        candidates.add('${targetUrl}$lang/$name.js');
-        candidates.add('${targetUrl}$name.js');
-        candidates.add('${targetUrl}${name.toLowerCase()}.js');
+        candidates.add('${targetUrl}${typeStr}/src/$lang/$name.$ext');
+        candidates.add('${targetUrl}${typeStr}/src/$lang/${name.toLowerCase()}.$ext');
+        candidates.add('${targetUrl}${typeStr}/src/all/$name.$ext');
+        candidates.add('${targetUrl}${typeStr}/src/all/${name.toLowerCase()}.$ext');
+        candidates.add('${targetUrl}src/$lang/$name.$ext');
+        candidates.add('${targetUrl}src/$lang/${name.toLowerCase()}.$ext');
+        candidates.add('${targetUrl}$lang/$name.$ext');
+        candidates.add('${targetUrl}$name.$ext');
+        candidates.add('${targetUrl}${name.toLowerCase()}.$ext');
+        if (ext == 'js') {
+          candidates.add('${targetUrl}${typeStr}/src/$lang/$name.dart');
+          candidates.add('${targetUrl}$name.dart');
+        }
       }
     }
 
@@ -105,10 +125,11 @@ class MangayomiExtensions extends Extension {
       final name = m.name ?? '';
       final lang = m.lang ?? 'en';
       final typeStr = type.name;
-      candidates.add('${repoBase}javascript/${typeStr}/src/$lang/$name.js');
-      candidates.add('${repoBase}javascript/${typeStr}/src/$lang/${name.toLowerCase()}.js');
-      candidates.add('${repoBase}javascript/${typeStr}/src/all/$name.js');
-      candidates.add('${repoBase}javascript/${typeStr}/src/all/${name.toLowerCase()}.js');
+      final langFolder = ext == 'dart' ? 'dart' : 'javascript';
+      candidates.add('${repoBase}$langFolder/${typeStr}/src/$lang/$name.$ext');
+      candidates.add('${repoBase}$langFolder/${typeStr}/src/$lang/${name.toLowerCase()}.$ext');
+      candidates.add('${repoBase}$langFolder/${typeStr}/src/all/$name.$ext');
+      candidates.add('${repoBase}$langFolder/${typeStr}/src/all/${name.toLowerCase()}.$ext');
     }
 
     for (final candidate in candidates) {
@@ -147,6 +168,8 @@ class MangayomiExtensions extends Extension {
             headers = jsonEncode(service.getHeaders());
           } catch (e) {
             Logger.log("Failed to get headers for ${installed.name}: $e");
+          } finally {
+            releaseExtensionService(installed, service);
           }
         } catch (e) {
           Logger.log("Failed to initialize service for ${installed.name}: $e");
@@ -221,11 +244,22 @@ class MangayomiExtensions extends Extension {
       if (index == -1) return;
 
       final raw = state(type).rawAvailable.value;
-      final repoMatch = raw.whereType<MSource>().where((e) => e.id == s.id).firstOrNull;
+      final repoMatch = raw
+          .whereType<MSource>()
+          .where(
+            (e) =>
+                e.id == s.id ||
+                (e.name != null &&
+                    s.name != null &&
+                    e.name!.toLowerCase() == s.name!.toLowerCase()),
+          )
+          .firstOrNull;
 
       installed[index] = installed[index]
         ..sourceCode = sourceCode
         ..sourceCodeUrl = workingUrl
+        ..sourceCodeLanguage =
+            repoMatch?.sourceCodeLanguage ?? installed[index].sourceCodeLanguage
         ..version = repoMatch?.version ?? s.versionLast ?? s.version
         ..versionLast = null
         ..iconUrl = repoMatch?.iconUrl ?? installed[index].iconUrl
@@ -238,7 +272,9 @@ class MangayomiExtensions extends Extension {
         final service = getExtensionService(installed[index]);
         try {
           headers = jsonEncode(service.getHeaders());
-        } catch (_) {}
+        } catch (_) {} finally {
+          releaseExtensionService(installed[index], service);
+        }
       } catch (_) {}
       installed[index].headers = headers;
 
@@ -310,9 +346,18 @@ class MangayomiExtensions extends Extension {
           return;
         }
 
-        final res = await _client.get(uri);
+        final res = await _client.get(uri).timeout(const Duration(seconds: 15));
         if (res.statusCode != 200) {
-          throw Exception("Failed to fetch repo");
+          throw Exception("Failed to fetch repo (${res.statusCode})");
+        }
+        final bytes = res.bodyBytes;
+        final isGzipped = bytes.length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
+        final bodyStr = isGzipped
+            ? utf8.decode(gzip.decode(bytes), allowMalformed: true)
+            : utf8.decode(bytes, allowMalformed: true);
+        final decoded = jsonDecode(bodyStr);
+        if (decoded is! List) {
+          throw Exception("Invalid repository index format");
         }
 
         final repo = Repo(name: repoNameFromUrl(inputUrl), url: inputUrl);

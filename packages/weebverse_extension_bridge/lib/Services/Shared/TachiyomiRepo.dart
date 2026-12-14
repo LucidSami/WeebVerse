@@ -201,10 +201,9 @@ List<T> parseTachiyomiRepoIndex<T extends Source>({
     final decoded = jsonDecode(body);
     if (decoded is! List) return const [];
 
-    const suffix = '/index.min.json';
-    final baseIconUrl = repoUrl.endsWith(suffix)
-        ? repoUrl.substring(0, repoUrl.length - suffix.length)
-        : repoUrl;
+    final baseIconUrl = repoUrl
+        .replaceFirst(RegExp(r'/index\.min\.json$'), '')
+        .replaceFirst(RegExp(r'/index\.json$'), '');
 
     final sources = <T>[];
 
@@ -467,21 +466,31 @@ List<T> parseTachiyomiPbIndex<T extends Source>({
   try {
     final store = ProtoMessage.decode(_gunzipIfNeeded(body));
 
-    final list = store.readMessage(_pbStoreExtensionList);
-    if (list == null) return const [];
+    // Either wrapped in NetworkExtensionStore (field 101), or a bare
+    // ExtensionList (field 1) when fetched from an extensionListUrl redirect.
+    final list = store.readMessage(_pbStoreExtensionList) ?? store;
+    final entries = list.readMessages(_pbListExtensions);
+    if (entries.isEmpty) return const [];
+
+    final baseUri = Uri.tryParse(repoUrl);
+    String? resolveRel(String? raw) {
+      if (raw == null || raw.isEmpty) return raw;
+      if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+      return baseUri?.resolve(raw).toString() ?? raw;
+    }
 
     final sources = <T>[];
 
-    for (final ext in list.readMessages(_pbListExtensions)) {
+    for (final ext in entries) {
       final pkgName = ext.readString(_pbExtPackageName);
       final itemType = _pbItemType(pkgName) ?? targetType;
       if (itemType != targetType) continue;
 
       final extName = ext.readString(_pbExtName) ?? '';
       final resources = ext.readMessage(_pbExtResources);
-      final apkUrl = resources?.readString(_pbResApkUrl);
-      final iconUrl = resources?.readString(_pbResIconUrl) ?? '';
-      final jarUrl = resources?.readString(_pbResJarUrl);
+      final apkUrl = resolveRel(resources?.readString(_pbResApkUrl));
+      final iconUrl = resolveRel(resources?.readString(_pbResIconUrl)) ?? '';
+      final jarUrl = resolveRel(resources?.readString(_pbResJarUrl));
 
       final entrySources = [
         ...ext.readMessages(_pbExtSources),
@@ -577,6 +586,44 @@ typedef RepoIndexResponse = ({Uint8List body, String url});
 ///
 /// This replaces the primary/fallback block that each backend used to inline
 /// twice (once in `addRepo`, once in `fetchRepo`).
+Future<RepoIndexResponse> _resolveRepoPayload(
+  http.Client client,
+  String indexUrl,
+  Uint8List bodyBytes,
+  Duration timeout,
+) async {
+  if (tachiyomiIndexFormat(indexUrl) == RepoIndexFormat.protobuf) {
+    final nestedUrl = tachiyomiPbExtensionListUrl(bodyBytes);
+    if (nestedUrl != null && nestedUrl.isNotEmpty) {
+      final resolvedNested = Uri.parse(indexUrl).resolve(nestedUrl).toString();
+      final nestedRes = await client.get(Uri.parse(resolvedNested)).timeout(timeout);
+      if (nestedRes.statusCode == 200) {
+        return (body: nestedRes.bodyBytes, url: resolvedNested);
+      }
+    }
+  }
+  if (indexUrl.endsWith('index.min.json') && bodyBytes.length < 5000) {
+    final text = utf8.decode(bodyBytes, allowMalformed: true);
+    if (text.contains('eu.kanade.tachiyomi.extension.all.keiyoushi') ||
+        text.contains('eu.kanade.tachiyomi.extension.all.mihon') ||
+        text.contains('Outdated App')) {
+      for (final altSuffix in const ['index.pb', 'index.pb.gz']) {
+        final pbUrl = indexUrl.replaceFirst(
+          RegExp(r'index\.min\.json$'),
+          altSuffix,
+        );
+        try {
+          final pbRes = await client.get(Uri.parse(pbUrl)).timeout(timeout);
+          if (pbRes.statusCode == 200) {
+            return await _resolveRepoPayload(client, pbUrl, pbRes.bodyBytes, timeout);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+  return (body: bodyBytes, url: indexUrl);
+}
+
 Future<RepoIndexResponse> fetchTachiyomiRepoIndex(
   http.Client client,
   String repoUrl, {
@@ -587,36 +634,7 @@ Future<RepoIndexResponse> fetchTachiyomiRepoIndex(
   try {
     final res = await client.get(Uri.parse(primary)).timeout(timeout);
     if (res.statusCode == 200) {
-      if (tachiyomiIndexFormat(primary) == RepoIndexFormat.protobuf) {
-        final nestedUrl = tachiyomiPbExtensionListUrl(res.bodyBytes);
-        if (nestedUrl != null && nestedUrl.isNotEmpty) {
-          final resolvedNested = Uri.parse(primary).resolve(nestedUrl).toString();
-          final nestedRes = await client.get(Uri.parse(resolvedNested)).timeout(timeout);
-          if (nestedRes.statusCode == 200) {
-            return (body: nestedRes.bodyBytes, url: resolvedNested);
-          }
-        }
-      }
-      if (primary.endsWith('index.min.json') && res.bodyBytes.length < 5000) {
-        final text = utf8.decode(res.bodyBytes, allowMalformed: true);
-        if (text.contains('eu.kanade.tachiyomi.extension.all.keiyoushi') ||
-            text.contains('eu.kanade.tachiyomi.extension.all.mihon') ||
-            text.contains('Outdated App')) {
-          for (final altSuffix in const ['index.pb', 'index.pb.gz']) {
-            final pbUrl = primary.replaceFirst(
-              RegExp(r'index\.min\.json$'),
-              altSuffix,
-            );
-            try {
-              final pbRes = await client.get(Uri.parse(pbUrl)).timeout(timeout);
-              if (pbRes.statusCode == 200) {
-                return (body: pbRes.bodyBytes, url: pbUrl);
-              }
-            } catch (_) {}
-          }
-        }
-      }
-      return (body: res.bodyBytes, url: primary);
+      return await _resolveRepoPayload(client, primary, res.bodyBytes, timeout);
     }
     throw Exception('Primary index fetch failed (${res.statusCode})');
   } catch (e) {
@@ -632,26 +650,7 @@ Future<RepoIndexResponse> fetchTachiyomiRepoIndex(
     try {
       final res = await client.get(Uri.parse(fallbackUrl)).timeout(timeout);
       if (res.statusCode == 200) {
-        if (fallbackUrl.endsWith('index.min.json') && res.bodyBytes.length < 5000) {
-          final text = utf8.decode(res.bodyBytes, allowMalformed: true);
-          if (text.contains('eu.kanade.tachiyomi.extension.all.keiyoushi') ||
-              text.contains('eu.kanade.tachiyomi.extension.all.mihon') ||
-              text.contains('Outdated App')) {
-            for (final altSuffix in const ['index.pb', 'index.pb.gz']) {
-              final pbUrl = fallbackUrl.replaceFirst(
-                RegExp(r'index\.min\.json$'),
-                altSuffix,
-              );
-              try {
-                final pbRes = await client.get(Uri.parse(pbUrl)).timeout(timeout);
-                if (pbRes.statusCode == 200) {
-                  return (body: pbRes.bodyBytes, url: pbUrl);
-                }
-              } catch (_) {}
-            }
-          }
-        }
-        return (body: res.bodyBytes, url: fallbackUrl);
+        return await _resolveRepoPayload(client, fallbackUrl, res.bodyBytes, timeout);
       }
       throw Exception('Fallback index fetch failed (${res.statusCode})');
     } catch (e2) {

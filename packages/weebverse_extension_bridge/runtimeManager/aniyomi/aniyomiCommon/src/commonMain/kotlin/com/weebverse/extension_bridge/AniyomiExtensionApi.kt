@@ -52,6 +52,8 @@ class AniyomiExtensionApi : ExtensionApi, ExtensionBridgeApi {
         custom.interceptors.forEach {
             base.addInterceptor(it)
         }
+        base.dns(custom.dns)
+        custom.proxy?.let { base.proxy(it) }
         helper.client = base.build()
     }
 

@@ -81,7 +81,7 @@ class MediaReaderState extends State<MediaReader> {
   bool _progressUpdated = false;
 
   void updateProgress({bool force = false}) {
-    if (_progressUpdated && !force) return;
+    if (_progressUpdated) return;
     var currentPage = this.currentPage.value;
     var totalPages = widget.pages.length;
     var chapterEnd = totalPages > 0 && totalPages - currentPage <= 1;

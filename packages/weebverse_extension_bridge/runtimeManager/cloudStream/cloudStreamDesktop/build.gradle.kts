@@ -20,6 +20,10 @@ dependencies {
 tasks.shadowJar {
     archiveClassifier.set("all")
     exclude(
+        "META-INF/*.SF",
+        "META-INF/*.DSA",
+        "META-INF/*.RSA",
+        "META-INF/MANIFEST.MF",
         "**/*.pom",
         "**/*.pom.*"
     )

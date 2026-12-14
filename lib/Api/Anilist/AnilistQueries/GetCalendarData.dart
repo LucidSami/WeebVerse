@@ -1,12 +1,26 @@
 part of '../AnilistQueries.dart';
 
 extension on AnilistQueries {
-  Future<List<Media>> _getCalendarData() async {
+  Future<List<Media>> _getCalendarData({bool force = false}) async {
+    final bucket = DateTime.now().millisecondsSinceEpoch ~/ (1000 * 3600);
+    final cacheKey = 'anilist_calendar_${Anilist.adult}_$bucket';
+    if (!force) {
+      final cached = ApiCacheManager.instance.get<List<dynamic>>(cacheKey);
+      if (cached != null) {
+        try {
+          return cached
+              .whereType<Map<String, dynamic>>()
+              .map((m) => Media.fromJson(m))
+              .toList();
+        } catch (_) {}
+      }
+    }
+
     int page = 1;
     List<Media> mediaList = [];
 
     Future<Page?> execute(int page) async =>
-        (await executeQuery<PageResponse>(_queryCalendar(page), force: true))
+        (await executeQuery<PageResponse>(_queryCalendar(page), force: force))
             ?.data
             ?.page;
 
@@ -35,7 +49,17 @@ extension on AnilistQueries {
       }
     } while (result?.pageInfo?.hasNextPage == true);
 
-    return mediaList.reversed.toList();
+    final ordered = mediaList.reversed.toList();
+    if (ordered.isNotEmpty) {
+      try {
+        ApiCacheManager.instance.set(
+          cacheKey,
+          ordered.map((m) => m.toJson()).toList(),
+          ttl: const Duration(minutes: 15),
+        );
+      } catch (_) {}
+    }
+    return ordered;
   }
 
   String _queryCalendar(int page) {

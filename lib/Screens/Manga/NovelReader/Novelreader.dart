@@ -101,6 +101,9 @@ class NovelReaderState extends State<NovelReader> {
     scrollController.dispose();
     _autoScrollTimer?.cancel();
     WakelockPlus.disable();
+    if (_restoredProgress) {
+      saveCustomData("$_progressKey-scrollProgress", scrollProgress.value);
+    }
 
     if (Platform.isAndroid || Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -185,6 +188,8 @@ class NovelReaderState extends State<NovelReader> {
     }
   }
 
+  DateTime _lastScrollSaveTime = DateTime.fromMillisecondsSinceEpoch(0);
+
   void _onScroll() {
     if (!scrollController.hasClients) return;
     final max = scrollController.position.maxScrollExtent;
@@ -192,7 +197,11 @@ class NovelReaderState extends State<NovelReader> {
     scrollProgress.value = max > 0 ? (offset / max).clamp(0.0, 1.0) : 0.0;
 
     if (_restoredProgress) {
-      saveCustomData("$_progressKey-scrollProgress", scrollProgress.value);
+      final now = DateTime.now();
+      if (now.difference(_lastScrollSaveTime).inMilliseconds >= 2000) {
+        _lastScrollSaveTime = now;
+        saveCustomData("$_progressKey-scrollProgress", scrollProgress.value);
+      }
     }
   }
 
@@ -249,7 +258,7 @@ class NovelReaderState extends State<NovelReader> {
   bool _progressUpdated = false;
 
   void updateProgress({bool force = false}) {
-    if (_progressUpdated && !force) return;
+    if (_progressUpdated) return;
     var chapterEnd = scrollProgress.value > 0.95;
     if (!chapterEnd && !force) return;
 

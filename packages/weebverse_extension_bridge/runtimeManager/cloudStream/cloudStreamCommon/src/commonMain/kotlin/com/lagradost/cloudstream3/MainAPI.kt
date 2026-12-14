@@ -351,6 +351,28 @@ abstract class MainAPI {
      * This is used to launch pages from personal lists or recommendations using IDs.
      **/
 
+    open val supportedSyncNames = setOf<com.lagradost.cloudstream3.syncproviders.SyncIdName>()
+
+    open val supportedTypes = setOf(
+        TvType.Movie,
+        TvType.TvSeries,
+        TvType.Cartoon,
+        TvType.Anime,
+        TvType.OVA,
+    )
+
+    open val vpnStatus = VPNStatus.None
+    open val providerType = ProviderType.DirectProvider
+
+    open val mainPage = listOf(MainPageData("", "", false))
+
+    open suspend fun getMainPage(
+        page: Int,
+        request: MainPageRequest,
+    ): HomePageResponse? {
+        throw NotImplementedError()
+    }
+
     /** Paginated search, starts with page: 1 */
     open suspend fun search(query: String, page: Int): SearchResponseList? {
         val searchResults = search(query) ?: return null

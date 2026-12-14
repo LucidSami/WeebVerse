@@ -11,35 +11,35 @@ import 'package:url_launcher/url_launcher.dart';
 class _RefreshController extends GetxController {
   var activity = <int, RxBool>{};
 
+  void trigger(int key) {
+    final rx = activity[key];
+    if (rx == null) return;
+    if (rx.value) {
+      rx.refresh();
+    } else {
+      rx.value = true;
+    }
+  }
+
   void all() {
-    activity.forEach((key, value) {
-      value.value = true;
-      value.refresh();
-    });
+    for (final key in activity.keys) {
+      trigger(key);
+    }
   }
 
   void refreshService(RefreshId group) {
-    final homeRx = activity[group.homePage];
-    if (homeRx != null) {
-      homeRx.value = true;
-      homeRx.refresh();
-    }
+    trigger(group.homePage);
     for (var id in group.ids) {
       if (id == group.homePage) continue;
-      final rx = activity[id];
-      if (rx != null) {
-        rx.value = true;
-        rx.refresh();
-      }
+      trigger(id);
     }
   }
 
   void allButNot(int k) {
-    activity.forEach((key, value) {
-      if (k == key) return;
-      value.value = true;
-      value.refresh();
-    });
+    for (final key in activity.keys) {
+      if (k == key) continue;
+      trigger(key);
+    }
   }
 
   RxBool getOrPut(int key, bool initialValue) {

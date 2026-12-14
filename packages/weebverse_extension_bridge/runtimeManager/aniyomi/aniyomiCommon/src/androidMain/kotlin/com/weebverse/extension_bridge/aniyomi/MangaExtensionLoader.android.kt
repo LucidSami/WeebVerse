@@ -34,7 +34,7 @@ actual object MangaExtensionLoader {
     private const val METADATA_SOURCE_FACTORY = "tachiyomi.extension.factory"
     private const val METADATA_NSFW = "tachiyomi.extension.nsfw"
     const val LIB_VERSION_MIN = 1.4
-    const val LIB_VERSION_MAX = 1.6
+    const val LIB_VERSION_MAX = 1.7
 
     @Suppress("DEPRECATION")
     private val PACKAGE_FLAGS =
@@ -147,7 +147,8 @@ actual object MangaExtensionLoader {
         }
 
         // Validate lib version
-        val libVersion = versionName.substringBeforeLast('.').toDoubleOrNull()
+        val libVersion = Regex("""^(\d+\.\d+)""").find(versionName.trim())?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: Regex("""^(\d+)""").find(versionName.trim())?.groupValues?.get(1)?.toDoubleOrNull()
         if (libVersion == null || libVersion < LIB_VERSION_MIN || libVersion > LIB_VERSION_MAX) {
 
             return MangaLoadResult.Error

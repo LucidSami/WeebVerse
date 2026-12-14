@@ -8,12 +8,20 @@ class JavaBridgeServer {
 
   JavaBridgeServer(this.handler);
 
+  int? get port => _server?.port;
+
   Future<void> start({int port = 4567}) async {
-    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    try {
+      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    } on SocketException {
+      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    }
 
     _server!.listen((request) async {
       try {
-        final body = await utf8.decoder.bind(request).join();
+        final body = await const Utf8Decoder(
+          allowMalformed: true,
+        ).bind(request).join();
 
         final json = jsonDecode(body) as Map<String, dynamic>;
 

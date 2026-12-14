@@ -31,11 +31,30 @@ class Source {
     this.supportsPopular = false,
   });
 
+  static ItemType _parseItemType(Map<String, dynamic> json) {
+    final raw = json['itemType'];
+    if (raw is int && raw >= 0 && raw < ItemType.values.length) {
+      return ItemType.values[raw];
+    }
+    if (raw is String) {
+      final lower = raw.toLowerCase();
+      for (final val in ItemType.values) {
+        if (val.name.toLowerCase() == lower) return val;
+      }
+      final idx = int.tryParse(raw);
+      if (idx != null && idx >= 0 && idx < ItemType.values.length) {
+        return ItemType.values[idx];
+      }
+    }
+    if (json['isManga'] == false) return ItemType.anime;
+    return ItemType.manga;
+  }
+
   Source.fromJson(Map<String, dynamic> json) {
     baseUrl = json['baseUrl'];
     iconUrl = json['iconUrl'];
-    id = json['id'].toString();
-    itemType = ItemType.values[json['itemType'] ?? 0];
+    id = json['id']?.toString();
+    itemType = _parseItemType(json);
     isNsfw = json['isNsfw'];
     lang = json['lang'];
     name = json['name'];

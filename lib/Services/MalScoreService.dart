@@ -17,49 +17,68 @@ class MalScoreService {
   // Shared pooled HTTP client with Keep-Alive connection reuse for AniList batching
   static final http.Client _client = http.Client();
 
-  // MAL Score Cache & State
-  final Map<int, double> _scoreCache = {};
-  final Map<int, Completer<double?>> _pendingMalCompleters = {};
-  final Map<int, ValueNotifier<double?>> _scoreNotifiers = {};
+  // MAL Score Cache & State (keyed by 'anime:<id>' / 'manga:<id>')
+  final Map<String, double> _scoreCache = {};
+  final Map<String, Completer<double?>> _pendingMalCompleters = {};
+  final Map<String, ValueNotifier<double?>> _scoreNotifiers = {};
 
-  // Background queue management to avoid flooding the rate limiter
+  // Bounded background queue processed sequentially by 1 worker
   static const int _maxPendingBackground = 10;
-  final List<int> _pendingBackgroundQueue = [];
+  final List<({String key, int malId, bool isAnime, Completer<double?> completer})>
+      _backgroundMalQueue = [];
+  bool _isProcessingMalBackground = false;
 
-  // AniList Score Cache & State
-  final Map<int, double> _anilistScoreCache = {};
-  final Map<int, Completer<double?>> _pendingAnilistCompleters = {};
-  final Map<int, ValueNotifier<double?>> _anilistScoreNotifiers = {};
-  final Set<int> _anilistBatchSet = {};
+  // AniList Score Cache & State (keyed by 'anime:<id>' / 'manga:<id>')
+  final Map<String, double> _anilistScoreCache = {};
+  final Map<String, Completer<double?>> _pendingAnilistCompleters = {};
+  final Map<String, ValueNotifier<double?>> _anilistScoreNotifiers = {};
+  final Set<int> _anilistAnimeBatchSet = {};
+  final Set<int> _anilistMangaBatchSet = {};
+  final Map<String, int> _anilistRetryCounts = {};
   Timer? _anilistBatchTimer;
   bool _isFlushingAnilistBatch = false;
 
-  ValueNotifier<double?> getScoreNotifier(int malId, {double? initialScore}) {
-    if (!_scoreNotifiers.containsKey(malId)) {
-      final diskScore = _scoreCache[malId] ?? loadCustomData<double>('mal_score_$malId');
-      if (diskScore != null) _scoreCache[malId] = diskScore;
-      _scoreNotifiers[malId] = ValueNotifier<double?>(initialScore ?? diskScore);
+  static String _typeName(bool isAnime) => isAnime ? 'anime' : 'manga';
+  static String _typedKey(int malId, bool isAnime) => '${_typeName(isAnime)}:$malId';
+
+  ValueNotifier<double?> getScoreNotifier(
+    int malId, {
+    bool isAnime = true,
+    double? initialScore,
+  }) {
+    final key = _typedKey(malId, isAnime);
+    final diskKey = 'mal_score_${_typeName(isAnime)}_$malId';
+    if (!_scoreNotifiers.containsKey(key)) {
+      final diskScore = _scoreCache[key] ?? loadCustomData<double>(diskKey);
+      if (diskScore != null) _scoreCache[key] = diskScore;
+      _scoreNotifiers[key] = ValueNotifier<double?>(initialScore ?? diskScore);
     }
-    if (initialScore != null && initialScore > 0 && (_scoreCache[malId] == null || _scoreCache[malId]! <= 0)) {
-      _scoreCache[malId] = initialScore;
-      saveCustomData('mal_score_$malId', initialScore);
-      _scoreNotifiers[malId]!.value = initialScore;
+    if (initialScore != null && initialScore > 0 && (_scoreCache[key] == null || _scoreCache[key]! <= 0)) {
+      _scoreCache[key] = initialScore;
+      saveCustomData(diskKey, initialScore);
+      _scoreNotifiers[key]!.value = initialScore;
     }
-    return _scoreNotifiers[malId]!;
+    return _scoreNotifiers[key]!;
   }
 
-  ValueNotifier<double?> getAnilistScoreNotifier(int malId, {double? initialScore}) {
-    if (!_anilistScoreNotifiers.containsKey(malId)) {
-      final diskScore = _anilistScoreCache[malId] ?? loadCustomData<double>('anilist_score_$malId');
-      if (diskScore != null) _anilistScoreCache[malId] = diskScore;
-      _anilistScoreNotifiers[malId] = ValueNotifier<double?>(initialScore ?? diskScore);
+  ValueNotifier<double?> getAnilistScoreNotifier(
+    int malId, {
+    bool isAnime = true,
+    double? initialScore,
+  }) {
+    final key = _typedKey(malId, isAnime);
+    final diskKey = 'anilist_score_${_typeName(isAnime)}_$malId';
+    if (!_anilistScoreNotifiers.containsKey(key)) {
+      final diskScore = _anilistScoreCache[key] ?? loadCustomData<double>(diskKey);
+      if (diskScore != null) _anilistScoreCache[key] = diskScore;
+      _anilistScoreNotifiers[key] = ValueNotifier<double?>(initialScore ?? diskScore);
     }
-    if (initialScore != null && initialScore > 0 && (_anilistScoreCache[malId] == null || _anilistScoreCache[malId]! <= 0)) {
-      _anilistScoreCache[malId] = initialScore;
-      saveCustomData('anilist_score_$malId', initialScore);
-      _anilistScoreNotifiers[malId]!.value = initialScore;
+    if (initialScore != null && initialScore > 0 && (_anilistScoreCache[key] == null || _anilistScoreCache[key]! <= 0)) {
+      _anilistScoreCache[key] = initialScore;
+      saveCustomData(diskKey, initialScore);
+      _anilistScoreNotifiers[key]!.value = initialScore;
     }
-    return _anilistScoreNotifiers[malId]!;
+    return _anilistScoreNotifiers[key]!;
   }
 
   /// Prepopulates scores from local persistent disk cache only.
@@ -69,20 +88,26 @@ class MalScoreService {
     for (final media in list) {
       final malId = media.idMAL ?? (media.mal ? media.id : null);
       if (malId != null && malId > 0) {
+        final isAnime = media.anime != null ||
+            (media.manga == null &&
+                media.format?.toLowerCase() != 'manga' &&
+                media.format?.toLowerCase() != 'novel' &&
+                media.format?.toLowerCase() != 'one_shot');
+        final key = _typedKey(malId, isAnime);
         if (media.mal) {
-          if (!_anilistScoreCache.containsKey(malId)) {
-            final disk = loadCustomData<double>('anilist_score_$malId');
+          if (!_anilistScoreCache.containsKey(key)) {
+            final disk = loadCustomData<double>('anilist_score_${_typeName(isAnime)}_$malId');
             if (disk != null) {
-              _anilistScoreCache[malId] = disk;
-              _anilistScoreNotifiers[malId]?.value = disk;
+              _anilistScoreCache[key] = disk;
+              _anilistScoreNotifiers[key]?.value = disk;
             }
           }
         } else {
-          if (media.malScore == null && !_scoreCache.containsKey(malId)) {
-            final disk = loadCustomData<double>('mal_score_$malId');
+          if (media.malScore == null && !_scoreCache.containsKey(key)) {
+            final disk = loadCustomData<double>('mal_score_${_typeName(isAnime)}_$malId');
             if (disk != null) {
-              _scoreCache[malId] = disk;
-              _scoreNotifiers[malId]?.value = disk;
+              _scoreCache[key] = disk;
+              _scoreNotifiers[key]?.value = disk;
             }
           }
         }
@@ -91,56 +116,88 @@ class MalScoreService {
   }
 
   /// Fetches MAL score for a given MAL ID through Mal.instance.executeQuery and RateLimiter.
-  /// Primary requests (e.g. current Info screen) run with MalPriority.high.
-  /// Background requests (e.g. carousel cards) run with MalPriority.normal and are capped at 10 items.
+  /// Primary requests (e.g. current Info screen) run immediately with MalPriority.high.
+  /// Background requests (e.g. carousel cards) enter a bounded sequential worker queue (max 10).
   Future<double?> fetchMalScore(int malId, {bool isAnime = true, bool isPrimary = false}) async {
+    final key = _typedKey(malId, isAnime);
+    final diskKey = 'mal_score_${_typeName(isAnime)}_$malId';
+
     // 1. Check in-memory cache
-    if (_scoreCache.containsKey(malId)) {
-      final val = _scoreCache[malId]!;
+    if (_scoreCache.containsKey(key)) {
+      final val = _scoreCache[key]!;
       return (val > 0) ? val : null;
     }
 
     // 2. Check persistent disk cache
-    final diskScore = loadCustomData<double>('mal_score_$malId');
+    final diskScore = loadCustomData<double>(diskKey);
     if (diskScore != null) {
-      _scoreCache[malId] = diskScore;
-      _scoreNotifiers[malId]?.value = diskScore;
+      _scoreCache[key] = diskScore;
+      _scoreNotifiers[key]?.value = diskScore;
       return (diskScore > 0) ? diskScore : null;
     }
 
-    // 3. De-duplicate inflight request
-    if (_pendingMalCompleters.containsKey(malId)) {
-      return _pendingMalCompleters[malId]!.future;
-    }
-
-    // 4. If background card request, cap pending queue to prevent flood
-    if (!isPrimary) {
-      if (_pendingBackgroundQueue.length >= _maxPendingBackground) {
-        final oldestId = _pendingBackgroundQueue.removeAt(0);
-        final oldCompleter = _pendingMalCompleters.remove(oldestId);
-        if (oldCompleter != null && !oldCompleter.isCompleted) {
-          oldCompleter.complete(null);
-        }
-      }
-      _pendingBackgroundQueue.add(malId);
+    // 3. De-duplicate inflight/queued request
+    if (_pendingMalCompleters.containsKey(key)) {
+      return _pendingMalCompleters[key]!.future;
     }
 
     final completer = Completer<double?>();
-    _pendingMalCompleters[malId] = completer;
+    _pendingMalCompleters[key] = completer;
 
-    _executeMalScore(malId, isAnime, isPrimary, completer);
+    if (isPrimary) {
+      _executeMalScore(key, malId, isAnime, true, completer);
+      return completer.future;
+    }
+
+    // 4. Cap queued background items BEFORE hitting the network
+    while (_backgroundMalQueue.length >= _maxPendingBackground) {
+      final oldest = _backgroundMalQueue.removeAt(0);
+      _pendingMalCompleters.remove(oldest.key);
+      if (!oldest.completer.isCompleted) {
+        oldest.completer.complete(null);
+      }
+    }
+    _backgroundMalQueue.add((
+      key: key,
+      malId: malId,
+      isAnime: isAnime,
+      completer: completer,
+    ));
+    _processMalBackgroundQueue();
 
     return completer.future;
   }
 
+  void _processMalBackgroundQueue() async {
+    if (_isProcessingMalBackground) return;
+    _isProcessingMalBackground = true;
+    try {
+      while (_backgroundMalQueue.isNotEmpty) {
+        final item = _backgroundMalQueue.removeAt(0);
+        if (item.completer.isCompleted) continue;
+        await _executeMalScore(
+          item.key,
+          item.malId,
+          item.isAnime,
+          false,
+          item.completer,
+        );
+      }
+    } finally {
+      _isProcessingMalBackground = false;
+    }
+  }
+
   Future<void> _executeMalScore(
+    String key,
     int malId,
     bool isAnime,
     bool isPrimary,
     Completer<double?> completer,
   ) async {
     try {
-      final type = isAnime ? 'anime' : 'manga';
+      final type = _typeName(isAnime);
+      final diskKey = 'mal_score_${type}_$malId';
       final url = 'https://api.myanimelist.net/v2/$type/$malId?fields=mean';
       final priority = isPrimary ? MalPriority.high : MalPriority.normal;
 
@@ -152,15 +209,15 @@ class MalScoreService {
       if (res != null) {
         if (res['mean'] != null) {
           final score = (res['mean'] as num).toDouble();
-          _scoreCache[malId] = score;
-          saveCustomData('mal_score_$malId', score);
-          _scoreNotifiers[malId]?.value = score;
+          _scoreCache[key] = score;
+          saveCustomData(diskKey, score);
+          _scoreNotifiers[key]?.value = score;
           if (!completer.isCompleted) completer.complete(score);
         } else {
           // Persistent negative caching only when MAL confirms entry exists without a score
-          _scoreCache[malId] = scoreNotFound;
-          saveCustomData('mal_score_$malId', scoreNotFound);
-          _scoreNotifiers[malId]?.value = scoreNotFound;
+          _scoreCache[key] = scoreNotFound;
+          saveCustomData(diskKey, scoreNotFound);
+          _scoreNotifiers[key]?.value = scoreNotFound;
           if (!completer.isCompleted) completer.complete(null);
         }
       } else {
@@ -170,70 +227,82 @@ class MalScoreService {
     } catch (_) {
       if (!completer.isCompleted) completer.complete(null);
     } finally {
-      _pendingBackgroundQueue.remove(malId);
-      _pendingMalCompleters.remove(malId);
+      _pendingMalCompleters.remove(key);
     }
   }
 
   /// Fetches AniList score for a given MAL ID using high-speed GraphQL batching.
-  /// Collects up to 50 IDs and resolves them in a single network request.
-  Future<double?> fetchAnilistScore(int malId) async {
+  /// Separates anime and manga batches and collects up to 50 IDs per request.
+  Future<double?> fetchAnilistScore(int malId, {bool isAnime = true}) async {
+    final key = _typedKey(malId, isAnime);
+    final diskKey = 'anilist_score_${_typeName(isAnime)}_$malId';
+
     // 1. Check in-memory cache
-    if (_anilistScoreCache.containsKey(malId)) {
-      final val = _anilistScoreCache[malId]!;
+    if (_anilistScoreCache.containsKey(key)) {
+      final val = _anilistScoreCache[key]!;
       return (val > 0) ? val : null;
     }
 
     // 2. Check persistent disk cache
-    final diskScore = loadCustomData<double>('anilist_score_$malId');
+    final diskScore = loadCustomData<double>(diskKey);
     if (diskScore != null) {
-      _anilistScoreCache[malId] = diskScore;
-      _anilistScoreNotifiers[malId]?.value = diskScore;
+      _anilistScoreCache[key] = diskScore;
+      _anilistScoreNotifiers[key]?.value = diskScore;
       return (diskScore > 0) ? diskScore : null;
     }
 
     // 3. De-duplicate inflight request
-    if (_pendingAnilistCompleters.containsKey(malId)) {
-      return _pendingAnilistCompleters[malId]!.future;
+    if (_pendingAnilistCompleters.containsKey(key)) {
+      return _pendingAnilistCompleters[key]!.future;
     }
 
     final completer = Completer<double?>();
-    _pendingAnilistCompleters[malId] = completer;
+    _pendingAnilistCompleters[key] = completer;
 
-    _anilistBatchSet.add(malId);
+    if (isAnime) {
+      _anilistAnimeBatchSet.add(malId);
+    } else {
+      _anilistMangaBatchSet.add(malId);
+    }
     _scheduleAnilistBatch();
 
     return completer.future;
   }
 
   void _scheduleAnilistBatch() {
-    if (_anilistBatchSet.length >= 50) {
+    if (_anilistAnimeBatchSet.length >= 50 || _anilistMangaBatchSet.length >= 50) {
       _anilistBatchTimer?.cancel();
       _flushAnilistBatch();
-    } else if (_anilistBatchTimer == null || !_anilistBatchTimer!.isActive) {
-      _anilistBatchTimer = Timer(const Duration(milliseconds: 50), () {
+    } else if ((_anilistAnimeBatchSet.isNotEmpty || _anilistMangaBatchSet.isNotEmpty) &&
+        (_anilistBatchTimer == null || !_anilistBatchTimer!.isActive)) {
+      _anilistBatchTimer = Timer(const Duration(milliseconds: 250), () {
         _flushAnilistBatch();
       });
     }
   }
 
   Future<void> _flushAnilistBatch() async {
-    if (_isFlushingAnilistBatch || _anilistBatchSet.isEmpty) return;
+    if (_isFlushingAnilistBatch) return;
+    if (_anilistAnimeBatchSet.isEmpty && _anilistMangaBatchSet.isEmpty) return;
     _isFlushingAnilistBatch = true;
 
-    final batch = _anilistBatchSet.take(50).toList();
+    final bool isAnime = _anilistAnimeBatchSet.isNotEmpty;
+    final activeSet = isAnime ? _anilistAnimeBatchSet : _anilistMangaBatchSet;
+    final batch = activeSet.take(50).toList();
     for (final id in batch) {
-      _anilistBatchSet.remove(id);
+      activeSet.remove(id);
     }
 
+    final mediaType = isAnime ? 'ANIME' : 'MANGA';
+
     try {
-      // Coordinate with Anilist rate limiter
-      await Anilist.rateLimiter.waitForSlot();
+      // Coordinate with AniList rate limiter at low priority so user actions win
+      await Anilist.rateLimiter.waitForSlot(priority: AnilistPriority.low);
 
       const query = '''
-        query (\$ids: [Int]) {
+        query (\$ids: [Int], \$type: MediaType) {
           Page(page: 1, perPage: 50) {
-            media(idMal_in: \$ids) {
+            media(idMal_in: \$ids, type: \$type) {
               idMal
               meanScore
               averageScore
@@ -248,16 +317,18 @@ class MalScoreService {
       };
       final body = jsonEncode({
         'query': query,
-        'variables': {'ids': batch},
+        'variables': {'ids': batch, 'type': mediaType},
       });
 
       final res = await _client.post(url, headers: headers, body: body).timeout(const Duration(seconds: 8));
 
-      // Update AniList rate limiter spacing from response headers
+      // Update AniList rate limiter spacing & ceiling from response headers
       final remainingHeader = res.headers['x-ratelimit-remaining'] ?? res.headers['X-RateLimit-Remaining'];
+      final limitHeader = res.headers['x-ratelimit-limit'] ?? res.headers['X-RateLimit-Limit'];
       final remaining = int.tryParse(remainingHeader ?? '');
-      if (remaining != null) {
-        Anilist.rateLimiter.updateRemaining(remaining);
+      final limit = int.tryParse(limitHeader ?? '');
+      if (remaining != null || limit != null) {
+        Anilist.rateLimiter.updateRemaining(remaining ?? 30, limit: limit);
       }
 
       final foundIds = <int>{};
@@ -269,12 +340,15 @@ class MalScoreService {
             final idMal = item['idMal'] as int?;
             if (idMal != null) {
               foundIds.add(idMal);
+              final key = _typedKey(idMal, isAnime);
+              final diskKey = 'anilist_score_${_typeName(isAnime)}_$idMal';
+              _anilistRetryCounts.remove(key);
               final raw = (item['meanScore'] ?? item['averageScore']) as num?;
               final score = (raw != null && raw > 0) ? (raw.toDouble() / 10.0) : scoreNotFound;
-              _anilistScoreCache[idMal] = score;
-              saveCustomData('anilist_score_$idMal', score);
-              _anilistScoreNotifiers[idMal]?.value = score;
-              final completer = _pendingAnilistCompleters.remove(idMal);
+              _anilistScoreCache[key] = score;
+              saveCustomData(diskKey, score);
+              _anilistScoreNotifiers[key]?.value = score;
+              final completer = _pendingAnilistCompleters.remove(key);
               if (completer != null && !completer.isCompleted) {
                 completer.complete((score > 0) ? score : null);
               }
@@ -293,20 +367,36 @@ class MalScoreService {
 
         debugPrint("AniList batch 429 hit, setting rate limiter cooldown for ${waitSec}s...");
         Anilist.rateLimiter.setCooldown(DateTime.now().add(Duration(seconds: waitSec)));
-        _anilistBatchSet.addAll(batch);
-        await Future.delayed(Duration(seconds: waitSec));
-        _isFlushingAnilistBatch = false;
-        _scheduleAnilistBatch();
+
+        for (final id in batch) {
+          final key = _typedKey(id, isAnime);
+          final retries = (_anilistRetryCounts[key] ?? 0) + 1;
+          if (retries <= 2) {
+            _anilistRetryCounts[key] = retries;
+            activeSet.add(id);
+          } else {
+            _anilistRetryCounts.remove(key);
+            final completer = _pendingAnilistCompleters.remove(key);
+            if (completer != null && !completer.isCompleted) {
+              completer.complete(null);
+            }
+          }
+        }
         return;
       }
 
-      // Any ID not in the GraphQL response has no score on AniList
+      // Any ID not in a 200 GraphQL response has no score on AniList; do not cache errors on 5xx
       for (final id in batch) {
         if (!foundIds.contains(id)) {
-          _anilistScoreCache[id] = scoreNotFound;
-          saveCustomData('anilist_score_$id', scoreNotFound);
-          _anilistScoreNotifiers[id]?.value = scoreNotFound;
-          final completer = _pendingAnilistCompleters.remove(id);
+          final key = _typedKey(id, isAnime);
+          final diskKey = 'anilist_score_${_typeName(isAnime)}_$id';
+          _anilistRetryCounts.remove(key);
+          if (res.statusCode == 200) {
+            _anilistScoreCache[key] = scoreNotFound;
+            saveCustomData(diskKey, scoreNotFound);
+            _anilistScoreNotifiers[key]?.value = scoreNotFound;
+          }
+          final completer = _pendingAnilistCompleters.remove(key);
           if (completer != null && !completer.isCompleted) {
             completer.complete(null);
           }
@@ -315,15 +405,17 @@ class MalScoreService {
     } catch (e) {
       debugPrint("AniList batch query exception: $e");
       for (final id in batch) {
-        final completer = _pendingAnilistCompleters.remove(id);
+        final key = _typedKey(id, isAnime);
+        _anilistRetryCounts.remove(key);
+        final completer = _pendingAnilistCompleters.remove(key);
         if (completer != null && !completer.isCompleted) {
           completer.complete(null);
         }
       }
     } finally {
       _isFlushingAnilistBatch = false;
-      if (_anilistBatchSet.isNotEmpty) {
-        Future.delayed(const Duration(milliseconds: 200), () => _scheduleAnilistBatch());
+      if (_anilistAnimeBatchSet.isNotEmpty || _anilistMangaBatchSet.isNotEmpty) {
+        Future.delayed(const Duration(milliseconds: 250), () => _scheduleAnilistBatch());
       }
     }
   }
@@ -333,8 +425,14 @@ class MalScoreService {
     _scoreNotifiers.clear();
     _anilistScoreCache.clear();
     _anilistScoreNotifiers.clear();
-    _pendingBackgroundQueue.clear();
+    for (final item in _backgroundMalQueue) {
+      if (!item.completer.isCompleted) item.completer.complete(null);
+    }
+    _backgroundMalQueue.clear();
     _pendingMalCompleters.clear();
+    _anilistAnimeBatchSet.clear();
+    _anilistMangaBatchSet.clear();
+    _anilistRetryCounts.clear();
     _pendingAnilistCompleters.clear();
   }
 }

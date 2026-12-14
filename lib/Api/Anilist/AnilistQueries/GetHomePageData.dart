@@ -15,8 +15,6 @@ extension on AnilistQueries {
             debugPrint("Failed to decode cached home page: $e");
           }
         }
-      } else {
-        ApiCacheManager.instance.invalidate('anilist_home_page');
       }
 
       // Ensure Anilist.userid is resolved if logged in
@@ -121,7 +119,6 @@ extension on AnilistQueries {
             }
           }
 
-          final missingIds = <int>[];
           for (final m in returnArray) {
             if (m.userStatus != null) {
               TrackSyncManager.instance.recordUserMedia(m);
@@ -137,53 +134,8 @@ extension on AnilistQueries {
               m.userRepeat = cached.userRepeat;
               m.userStartedAt = cached.userStartedAt;
               m.userCompletedAt = cached.userCompletedAt;
-            } else {
-              missingIds.add(m.id);
             }
             TrackSyncManager.instance.recordUserMedia(m);
-          }
-
-          if (missingIds.isNotEmpty && Anilist.userid != null && Anilist.userid! > 0) {
-            try {
-              final mediaListRes = await executeQuery<MediaResponse>('''
-                {
-                  Page {
-                    mediaList(userId: ${Anilist.userid}, mediaId_in: $missingIds) {
-                      id
-                      mediaId
-                      status
-                      progress
-                      score(format: POINT_100)
-                      private
-                      notes
-                      repeat
-                      startedAt { year month day }
-                      completedAt { year month day }
-                    }
-                  }
-                }
-              ''');
-              final entries = mediaListRes?.data?.page?.mediaList;
-              if (entries != null) {
-                for (final entry in entries) {
-                  final match = returnArray.firstWhereOrNull((m) => m.id == entry.mediaId);
-                  if (match != null) {
-                    match.userListId = entry.id;
-                    match.userStatus = entry.status?.name;
-                    match.userProgress = entry.progress;
-                    match.userScore = entry.score?.toInt() ?? 0;
-                    match.isListPrivate = entry.private ?? false;
-                    match.notes = entry.notes;
-                    match.userRepeat = entry.repeat ?? 0;
-                    match.userStartedAt = entry.startedAt;
-                    match.userCompletedAt = entry.completedAt;
-                    TrackSyncManager.instance.recordUserMedia(match);
-                  }
-                }
-              }
-            } catch (e) {
-              debugPrint("Error batch enriching home favourites $type: $e");
-            }
           }
 
           returnMap["favorite$type"] = returnArray;
@@ -265,9 +217,11 @@ extension on AnilistQueries {
         'Recommended': () => processRecommended(
               response.data?.recommendationQuery?.recommendations,
               getMediaList(
-                  response.data?.recommendationPlannedQueryAnime?.lists),
+                  response.data?.plannedAnime?.lists ??
+                      response.data?.recommendationPlannedQueryAnime?.lists),
               getMediaList(
-                  response.data?.recommendationPlannedQueryManga?.lists),
+                  response.data?.plannedManga?.lists ??
+                      response.data?.recommendationPlannedQueryManga?.lists),
             ),
       };
 
@@ -357,8 +311,10 @@ String _queryHomeList() {
     ],
     'Recommended': [
       "recommendationQuery: ${_recommendationQuery()}",
-      "recommendationPlannedQueryAnime: ${_recommendationPlannedQuery("ANIME")}",
-      "recommendationPlannedQueryManga: ${_recommendationPlannedQuery("MANGA")}"
+      if (homeLayoutMap['Planned Anime'] != true)
+        "recommendationPlannedQueryAnime: ${_recommendationPlannedQuery("ANIME")}",
+      if (homeLayoutMap['Planned Manga'] != true)
+        "recommendationPlannedQueryManga: ${_recommendationPlannedQuery("MANGA")}",
     ],
   };
 

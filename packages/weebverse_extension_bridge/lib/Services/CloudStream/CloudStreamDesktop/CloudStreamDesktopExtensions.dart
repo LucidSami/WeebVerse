@@ -18,6 +18,7 @@ import '../../../Models/Source.dart';
 import '../../../NetworkClient.dart';
 import '../../Network.dart';
 import '../../Shared/TachiyomiRepo.dart';
+import '../../Shared/ZipValidation.dart';
 import '../CloudStreamSourceMethods.dart';
 import 'Models/Source.dart';
 
@@ -52,7 +53,7 @@ class CloudStreamDesktopExtensions extends Extension {
 
   final _client = MClient.init();
 
-  final _context = WeebVerseExtensionBridge.context;
+  BridgeContext get _context => WeebVerseExtensionBridge.context;
 
   @override
   Future<bool> onInitialize() async {
@@ -67,12 +68,7 @@ class CloudStreamDesktopExtensions extends Extension {
 
     await jni.init(pluginJarPath: filePath);
 
-    // NOTE: every other path in this class is under `bridge/cloudStream`; this
-    // one says `bridge/aniyomi`. Left as-is because the desktop sidecar's
-    // `initializeDesktop` contract (shared JVM with the Aniyomi backend?) isn't
-    // in scope here — see runtimeManager. Revisit if CloudStream desktop state
-    // turns up in the wrong directory.
-    var file = await _context.getDirectory(subPath: 'bridge/aniyomi');
+    var file = await _context.getDirectory(subPath: 'bridge/cloudStream');
 
     await jni.call<void>("initializeDesktop", {"path": file!.path});
 
@@ -162,8 +158,8 @@ class CloudStreamDesktopExtensions extends Extension {
           final resolvedSub = subRepo.startsWith('http://') ||
                   subRepo.startsWith('https://') ||
                   subRepo.startsWith('cloudstreamrepo://')
-              ? subRepo
-              : Uri.parse(inputUrl).resolve(subRepo).toString();
+              ? Extension.normalizeRepoUrl(subRepo)
+              : Extension.normalizeRepoUrl(Uri.parse(inputUrl).resolve(subRepo).toString());
           try {
             await _addRepoImpl(resolvedSub, type);
             addedCount++;
@@ -318,6 +314,13 @@ class CloudStreamDesktopExtensions extends Extension {
       }
     }
 
+    if (!await hasZipSignature(file)) {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+      throw Exception('Downloaded plugin is not a valid archive');
+    }
+
     await _deleteCachedJar(file);
 
     final avail = state(type).available;
@@ -355,14 +358,19 @@ class CloudStreamDesktopExtensions extends Extension {
 
     File? pluginFile;
 
-    final expectedBaseName = _safeFileBaseName(
-      s.name ?? s.id ?? 'extension',
-    ).toLowerCase();
+    final candidateBaseNames = <String>{
+      if (s.internalName != null && s.internalName!.isNotEmpty)
+        _safeFileBaseName(s.internalName!).toLowerCase(),
+      if (s.name != null && s.name!.isNotEmpty)
+        _safeFileBaseName(s.name!).toLowerCase(),
+      if (s.id != null && s.id!.isNotEmpty)
+        _safeFileBaseName(s.id!).toLowerCase(),
+    };
 
     await for (final entity in dir!.list()) {
       if (entity is! File) continue;
       var baseName = path.basenameWithoutExtension(entity.path);
-      if (baseName.toLowerCase() == expectedBaseName) {
+      if (candidateBaseNames.contains(baseName.toLowerCase())) {
         pluginFile = entity;
         break;
       }
@@ -474,7 +482,7 @@ class CloudStreamDesktopExtensions extends Extension {
 
   @override
   void detectUpdates(List<Source> available, ItemType type) {
-    final installed = state(type).installed.value.cast<CdSource>();
+    final installed = state(type).installed.value.cast<CdSource>().toList();
 
     final repoMap = {
       for (var s in available.cast<CdSource>()) s.id?.toLowerCase(): s,

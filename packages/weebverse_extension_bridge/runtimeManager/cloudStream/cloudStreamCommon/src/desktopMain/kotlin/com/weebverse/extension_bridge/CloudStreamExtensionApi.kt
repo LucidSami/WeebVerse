@@ -13,6 +13,8 @@ import org.koin.mp.KoinPlatformTools
 import xyz.nulldev.androidcompat.androidimpl.CustomContext
 import xyz.nulldev.androidcompat.xyz.nulldev.androidcompat.androidCompatModule
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 actual object PlatformInit {
     actual fun initializeAndroid(context: Any) {
@@ -29,14 +31,20 @@ actual object PlatformInit {
 
         val application = object : Application() {}
 
+        val looperLatch = CountDownLatch(1)
         Thread {
-            Looper.prepareMainLooper()
+            try {
+                Looper.prepareMainLooper()
+            } finally {
+                looperLatch.countDown()
+            }
             Looper.loop()
         }.apply {
             name = "AndroidMainLooper"
             isDaemon = true
             start()
         }
+        looperLatch.await(5, TimeUnit.SECONDS)
 
         startKoin {
             modules(

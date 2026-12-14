@@ -39,15 +39,12 @@ class AnilistHomeScreen extends BaseHomeScreen {
     if (!force &&
         Anilist.userid != null &&
         Anilist.userid! > 0 &&
-        Anilist.episodesWatched != null &&
-        Anilist.bg.value.isNotEmpty) {
+        Anilist.episodesWatched != null) {
       return;
     }
     if (Anilist.token.isNotEmpty) {
       await Anilist.query!.getUserData(
-          force: force ||
-              Anilist.episodesWatched == null ||
-              Anilist.bg.value.isEmpty);
+          force: force || Anilist.episodesWatched == null);
     }
   }
 
