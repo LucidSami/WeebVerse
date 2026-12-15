@@ -3,9 +3,10 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 allprojects {
     repositories {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         google()
-        mavenCentral()
         maven("https://jitpack.io")
+        mavenCentral()
     }
 }
 

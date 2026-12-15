@@ -42,6 +42,114 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'GRADLE'
+          import java.net.URI
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def centralUrl = "https://repo.maven.apache.org/maven2/"
+
+          def isDefaultMavenCentral = { repo ->
+              if (!(repo instanceof MavenArtifactRepository)) return false
+              if (repo.name == "MavenCentralFallback") return false
+              def u = repo.url?.toString()?.toLowerCase() ?: ""
+              return u.startsWith("https://repo.maven.apache.org/maven2") ||
+                  u.startsWith("http://repo.maven.apache.org/maven2") ||
+                  u.startsWith("https://repo1.maven.org/maven2") ||
+                  u.startsWith("http://repo1.maven.org/maven2")
+          }
+
+          def rewriteCollection = { repos ->
+              repos.all { repo ->
+                  if (isDefaultMavenCentral(repo)) {
+                      repo.setUrl(mirrorUrl)
+                  }
+              }
+          }
+
+          gradle.beforeSettings { settings ->
+              rewriteCollection(settings.pluginManagement.repositories)
+              rewriteCollection(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.settingsEvaluated { settings ->
+              def pmRepos = settings.pluginManagement.repositories
+              if (pmRepos.isEmpty()) {
+                  pmRepos.maven { repo ->
+                      repo.name = "GoogleMavenCentralMirror"
+                      repo.setUrl(URI.create(mirrorUrl))
+                  }
+                  pmRepos.google()
+                  pmRepos.gradlePluginPortal()
+                  pmRepos.maven { repo ->
+                      repo.name = "MavenCentralFallback"
+                      repo.setUrl(URI.create(centralUrl))
+                  }
+              } else {
+                  pmRepos.each { repo ->
+                      if (isDefaultMavenCentral(repo)) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
+                  def firstPm = pmRepos.first()
+                  def firstPmUrl = (firstPm instanceof MavenArtifactRepository) ? firstPm.url?.toString() : ""
+                  if (firstPmUrl != mirrorUrl) {
+                      def mirrorRepo = pmRepos.maven { repo ->
+                          repo.name = "GoogleMavenCentralMirror"
+                          repo.setUrl(URI.create(mirrorUrl))
+                      }
+                      pmRepos.remove(mirrorRepo)
+                      pmRepos.addFirst(mirrorRepo)
+                  }
+                  if (!pmRepos.any { it instanceof MavenArtifactRepository && it.name == "MavenCentralFallback" }) {
+                      pmRepos.maven { repo ->
+                          repo.name = "MavenCentralFallback"
+                          repo.setUrl(URI.create(centralUrl))
+                      }
+                  }
+              }
+
+              def drmRepos = settings.dependencyResolutionManagement.repositories
+              if (!drmRepos.isEmpty()) {
+                  drmRepos.each { repo ->
+                      if (isDefaultMavenCentral(repo)) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
+                  def firstDrm = drmRepos.first()
+                  def firstDrmUrl = (firstDrm instanceof MavenArtifactRepository) ? firstDrm.url?.toString() : ""
+                  if (firstDrmUrl != mirrorUrl) {
+                      def drmMirror = drmRepos.maven { repo ->
+                          repo.name = "GoogleMavenCentralMirror"
+                          repo.setUrl(URI.create(mirrorUrl))
+                      }
+                      drmRepos.remove(drmMirror)
+                      drmRepos.addFirst(drmMirror)
+                  }
+                  if (!drmRepos.any { it instanceof MavenArtifactRepository && it.name == "MavenCentralFallback" }) {
+                      drmRepos.maven { repo ->
+                          repo.name = "MavenCentralFallback"
+                          repo.setUrl(URI.create(centralUrl))
+                      }
+                  }
+              }
+          }
+
+          gradle.allprojects { proj ->
+              rewriteCollection(proj.buildscript.repositories)
+              rewriteCollection(proj.repositories)
+          }
+          GRADLE
+          echo 'GRADLE_OPTS=-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000' >> $GITHUB_ENV
+
       - name: Set up Android SDK (API 36)
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
@@ -51,8 +159,25 @@ jobs:
         working-directory: packages/weebverse_extension_bridge/runtimeManager
         run: |
           chmod +x gradlew
-          ./gradlew :aniyomi:aniyomiDesktop:buildPlugin :cloudStream:cloudStreamDesktop:buildPlugin :libraries:commonDesktopLib:embeddedBridgeJar --no-daemon
-          ./gradlew :aniyomi:aniyomiDesktop:buildPlugin :cloudStream:cloudStreamDesktop:buildPlugin -PiosRuntime=true --no-daemon
+          run_with_retry() {
+            local attempt=1
+            local max_attempts=3
+            local backoff=15
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              echo "Command failed (attempt $attempt/$max_attempts), retrying in ${backoff}s..." >&2
+              sleep "$backoff"
+              attempt=$((attempt + 1))
+              backoff=$((backoff * 2))
+            done
+          }
+          run_with_retry ./gradlew :aniyomi:aniyomiDesktop:buildPlugin :cloudStream:cloudStreamDesktop:buildPlugin :libraries:commonDesktopLib:embeddedBridgeJar --no-daemon
+          run_with_retry ./gradlew :aniyomi:aniyomiDesktop:buildPlugin :cloudStream:cloudStreamDesktop:buildPlugin -PiosRuntime=true --no-daemon
 
           mkdir -p ../../../runtime-artifacts/desktop ../../../runtime-artifacts/ios
           cp builds/aniyomiDesktop/aniyomiDesktop-plugin.jar ../../../runtime-artifacts/desktop/
@@ -110,6 +235,114 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'GRADLE'
+          import java.net.URI
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def centralUrl = "https://repo.maven.apache.org/maven2/"
+
+          def isDefaultMavenCentral = { repo ->
+              if (!(repo instanceof MavenArtifactRepository)) return false
+              if (repo.name == "MavenCentralFallback") return false
+              def u = repo.url?.toString()?.toLowerCase() ?: ""
+              return u.startsWith("https://repo.maven.apache.org/maven2") ||
+                  u.startsWith("http://repo.maven.apache.org/maven2") ||
+                  u.startsWith("https://repo1.maven.org/maven2") ||
+                  u.startsWith("http://repo1.maven.org/maven2")
+          }
+
+          def rewriteCollection = { repos ->
+              repos.all { repo ->
+                  if (isDefaultMavenCentral(repo)) {
+                      repo.setUrl(mirrorUrl)
+                  }
+              }
+          }
+
+          gradle.beforeSettings { settings ->
+              rewriteCollection(settings.pluginManagement.repositories)
+              rewriteCollection(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.settingsEvaluated { settings ->
+              def pmRepos = settings.pluginManagement.repositories
+              if (pmRepos.isEmpty()) {
+                  pmRepos.maven { repo ->
+                      repo.name = "GoogleMavenCentralMirror"
+                      repo.setUrl(URI.create(mirrorUrl))
+                  }
+                  pmRepos.google()
+                  pmRepos.gradlePluginPortal()
+                  pmRepos.maven { repo ->
+                      repo.name = "MavenCentralFallback"
+                      repo.setUrl(URI.create(centralUrl))
+                  }
+              } else {
+                  pmRepos.each { repo ->
+                      if (isDefaultMavenCentral(repo)) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
+                  def firstPm = pmRepos.first()
+                  def firstPmUrl = (firstPm instanceof MavenArtifactRepository) ? firstPm.url?.toString() : ""
+                  if (firstPmUrl != mirrorUrl) {
+                      def mirrorRepo = pmRepos.maven { repo ->
+                          repo.name = "GoogleMavenCentralMirror"
+                          repo.setUrl(URI.create(mirrorUrl))
+                      }
+                      pmRepos.remove(mirrorRepo)
+                      pmRepos.addFirst(mirrorRepo)
+                  }
+                  if (!pmRepos.any { it instanceof MavenArtifactRepository && it.name == "MavenCentralFallback" }) {
+                      pmRepos.maven { repo ->
+                          repo.name = "MavenCentralFallback"
+                          repo.setUrl(URI.create(centralUrl))
+                      }
+                  }
+              }
+
+              def drmRepos = settings.dependencyResolutionManagement.repositories
+              if (!drmRepos.isEmpty()) {
+                  drmRepos.each { repo ->
+                      if (isDefaultMavenCentral(repo)) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
+                  def firstDrm = drmRepos.first()
+                  def firstDrmUrl = (firstDrm instanceof MavenArtifactRepository) ? firstDrm.url?.toString() : ""
+                  if (firstDrmUrl != mirrorUrl) {
+                      def drmMirror = drmRepos.maven { repo ->
+                          repo.name = "GoogleMavenCentralMirror"
+                          repo.setUrl(URI.create(mirrorUrl))
+                      }
+                      drmRepos.remove(drmMirror)
+                      drmRepos.addFirst(drmMirror)
+                  }
+                  if (!drmRepos.any { it instanceof MavenArtifactRepository && it.name == "MavenCentralFallback" }) {
+                      drmRepos.maven { repo ->
+                          repo.name = "MavenCentralFallback"
+                          repo.setUrl(URI.create(centralUrl))
+                      }
+                  }
+              }
+          }
+
+          gradle.allprojects { proj ->
+              rewriteCollection(proj.buildscript.repositories)
+              rewriteCollection(proj.repositories)
+          }
+          GRADLE
+          echo 'GRADLE_OPTS=-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000' >> $GITHUB_ENV
+
       - name: Set up Rust & Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -141,7 +374,24 @@ jobs:
 
       - name: Build Android Split-ABI Release APKs
         run: |
-          flutter build apk --release --split-per-abi --split-debug-info=build/app/outputs/symbols \
+          run_with_retry() {
+            local attempt=1
+            local max_attempts=3
+            local backoff=15
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              echo "Command failed (attempt $attempt/$max_attempts), retrying in ${backoff}s..." >&2
+              sleep "$backoff"
+              attempt=$((attempt + 1))
+              backoff=$((backoff * 2))
+            done
+          }
+          run_with_retry flutter build apk --release --split-per-abi --split-debug-info=build/app/outputs/symbols \
             --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
             --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk WeebVerse-Android-arm64-v8a.apk
@@ -166,7 +416,24 @@ jobs:
 
       - name: Build Android Universal Release APK
         run: |
-          flutter build apk --release --split-debug-info=build/app/outputs/symbols \
+          run_with_retry() {
+            local attempt=1
+            local max_attempts=3
+            local backoff=15
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              echo "Command failed (attempt $attempt/$max_attempts), retrying in ${backoff}s..." >&2
+              sleep "$backoff"
+              attempt=$((attempt + 1))
+              backoff=$((backoff * 2))
+            done
+          }
+          run_with_retry flutter build apk --release --split-debug-info=build/app/outputs/symbols \
             --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
             --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
           cp build/app/outputs/flutter-apk/app-release.apk WeebVerse-Android-universal.apk

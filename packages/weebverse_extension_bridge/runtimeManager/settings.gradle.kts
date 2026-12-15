@@ -8,21 +8,10 @@ rootProject.name = "WeebVerseRuntimePlugins"
 
 pluginManagement {
     repositories {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         google()
-        mavenCentral()
         gradlePluginPortal()
-
-    }
-}
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-
-    repositories {
-        google()
         mavenCentral()
-        maven("https://jitpack.io")
-        maven("https://jogamp.org/deployment/maven")
-        maven("https://packages.jetbrains.team/maven/p/ij/intellij-dependencies")
     }
 }
 plugins {
@@ -32,10 +21,12 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         google()
-        mavenCentral()
         maven("https://jitpack.io")
         maven("https://jogamp.org/deployment/maven")
+        maven("https://packages.jetbrains.team/maven/p/ij/intellij-dependencies")
+        mavenCentral()
     }
     versionCatalogs {
         create("commonLib") {

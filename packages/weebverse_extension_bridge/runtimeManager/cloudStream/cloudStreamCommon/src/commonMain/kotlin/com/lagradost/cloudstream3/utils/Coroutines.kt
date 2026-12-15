@@ -25,8 +25,9 @@ object Coroutines {
         return withContext(Dispatchers.IO) {
             try {
                 work(value)
-            } catch (e: Exception) {
-                logError(e)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                logError(t)
                 null
             }
         }

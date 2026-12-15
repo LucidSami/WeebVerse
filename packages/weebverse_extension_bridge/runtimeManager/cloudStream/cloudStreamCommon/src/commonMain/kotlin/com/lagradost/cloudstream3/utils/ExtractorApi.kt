@@ -568,12 +568,11 @@ suspend fun loadExtractor(
         if (compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, ""))) {
             try {
                 extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
-            } catch (e: Exception) {
-                logError(e)
-                // Rethrow if we have timed out
-                if (e is CancellationException) {
-                    throw e
+            } catch (t: Throwable) {
+                if (t is CancellationException) {
+                    throw t
                 }
+                logError(t)
             }
             return true
         }
@@ -589,12 +588,11 @@ suspend fun loadExtractor(
         ) {
             try {
                 extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
-            } catch (e: Exception) {
-                logError(e)
-                // Rethrow if we have timed out
-                if (e is CancellationException) {
-                    throw e
+            } catch (t: Throwable) {
+                if (t is CancellationException) {
+                    throw t
                 }
+                logError(t)
             }
             return true
         }
@@ -1037,8 +1035,9 @@ abstract class ExtractorApi {
     ) {
         try {
             getUrl(url, referer, subtitleCallback, callback)
-        } catch (e: Exception) {
-            logError(e)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            logError(t)
         }
     }
 

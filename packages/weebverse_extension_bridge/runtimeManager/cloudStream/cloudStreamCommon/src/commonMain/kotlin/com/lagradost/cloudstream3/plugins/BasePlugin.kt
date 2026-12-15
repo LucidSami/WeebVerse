@@ -19,8 +19,11 @@ abstract class BasePlugin {
         Logger.log( "Adding ${element.name} (${element.mainUrl}) MainAPI")
         element.sourcePlugin = this.filename
         // Race condition causing which would case duplicates if not for distinctBy
-        synchronized(APIHolder.allProviders) {
-            APIHolder.allProviders.add(element)
+        APIHolder.allProviders.withLock { list ->
+            list.removeAll {
+                it.sourcePlugin == this.filename && it.name.equals(element.name, ignoreCase = true)
+            }
+            list.add(element)
         }
         APIHolder.addPluginMapping(element)
     }
@@ -32,7 +35,14 @@ abstract class BasePlugin {
     fun registerExtractorAPI(element: ExtractorApi) {
         Logger.log( "Adding ${element.name} (${element.mainUrl}) ExtractorApi")
         element.sourcePlugin = this.filename
-        extractorApis.add(element)
+        synchronized(extractorApis) {
+            extractorApis.removeAll {
+                it.sourcePlugin == this.filename &&
+                    it.name.equals(element.name, ignoreCase = true) &&
+                    it.mainUrl.equals(element.mainUrl, ignoreCase = true)
+            }
+            extractorApis.add(element)
+        }
     }
 
     /**

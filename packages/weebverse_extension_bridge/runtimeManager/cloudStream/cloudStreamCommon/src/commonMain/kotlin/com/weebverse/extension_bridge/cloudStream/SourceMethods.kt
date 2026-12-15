@@ -5,6 +5,7 @@ import com.weebverse.extension_bridge.logger.Logger
 import com.fasterxml.jackson.core.type.TypeReference
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import kotlinx.coroutines.CancellationException
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 private const val TAG = "CloudStreamMethods"
@@ -18,7 +19,7 @@ private fun Any?.toRawMap(): Map<String, Any?>? {
             json,
             object : TypeReference<Map<String, Any?>>() {}
         )
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 }
@@ -119,7 +120,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                 }
             } catch (e: NotImplementedError) {
                 Logger.log("'${provider.name}' does not implement getMainPage, falling back to search.")
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 Logger.log("'${provider.name}' getMainPage failed, falling back to search: ${e.message}")
             }
         }
@@ -140,7 +142,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     )
                 }
             } catch (_: NotImplementedError) {
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 Logger.log("'${provider.name}' getLatestUpdates getMainPage failed: ${e.message}")
             }
         }
@@ -186,7 +189,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         return try {
             try {
                 executeSearch(query, page)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 if (isSessionOrCsrfError(e)) {
                     Logger.log("CSRF/session error during search on '${provider.name}', resetting session and retrying...")
                     resetProviderSessionState(provider)
@@ -195,7 +199,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     throw e
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
             Logger.log("ERROR: '${provider.name}' search failed for query '$query'", e)
             if (isCloudflareThrowable(e) || throwOnError) throw e
             mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
@@ -205,7 +210,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
     suspend fun getDetails(url: String): Map<String, Any?> {
         val res = try {
             provider.load(url)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
             if (isSessionOrCsrfError(e)) {
                 Logger.log("CSRF/session error during load on '${provider.name}', resetting session and retrying...")
                 resetProviderSessionState(provider)
@@ -333,7 +339,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
         val rawLinks = CopyOnWriteArrayList<ExtractorLink>()
         val subtitles = CopyOnWriteArrayList<Map<String, Any?>>()
-        var cloudflareError: Exception? = null
+        var cloudflareError: Throwable? = null
 
         val onSubtitle: (SubtitleFile) -> Unit = { subtitle ->
             Logger.log("Subtitle found: ${subtitle.url}")
@@ -354,13 +360,15 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
 
         try {
             provider.loadLinks(data, false, onSubtitle, onLink)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
             if (isSessionOrCsrfError(e) && rawLinks.isEmpty()) {
                 Logger.log("CSRF/session error during loadLinks on '${provider.name}', resetting session and retrying...")
                 resetProviderSessionState(provider)
                 try {
                     provider.loadLinks(data, false, onSubtitle, onLink)
-                } catch (eRetry: Exception) {
+                } catch (eRetry: Throwable) {
+                    if (eRetry is CancellationException) throw eRetry
                     if (isCloudflareThrowable(eRetry)) cloudflareError = eRetry
                     Logger.log("Retry loadLinks failed for $data", eRetry)
                 }
@@ -375,7 +383,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     Logger.log("Retrying loadLinks with wrapped JSON: $wrapped")
                     try {
                         provider.loadLinks(wrapped, false, onSubtitle, onLink)
-                    } catch (e2: Exception) {
+                    } catch (e2: Throwable) {
+                        if (e2 is CancellationException) throw e2
                         if (isCloudflareThrowable(e2) && cloudflareError == null) cloudflareError = e2
                         Logger.log("Wrapped retry failed", e2)
                     }
@@ -403,7 +412,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     provider.loadLinks(extractedData, false, onSubtitle, onLink)
                     smartFallbackSucceeded = rawLinks.isNotEmpty()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
                 Logger.log("Smart Fallback failed for $data — falling through to loadExtractor", e)
             }
@@ -412,7 +422,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                 Logger.log("Final resort: direct loadExtractor for: $data")
                 try {
                     loadExtractor(data, "", onSubtitle, onLink)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
                     if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
                     Logger.log("Final resort loadExtractor also failed for $data", e)
                 }

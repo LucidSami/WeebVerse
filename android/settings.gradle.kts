@@ -16,9 +16,10 @@ pluginManagement {
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
     repositories {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         google()
-        mavenCentral()
         gradlePluginPortal()
+        mavenCentral()
     }
 }
 
@@ -32,11 +33,12 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
 
     repositories {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         google()
-        mavenCentral()
 
         maven("https://jitpack.io")
         maven("https://storage.googleapis.com/download.flutter.io")
+        mavenCentral()
     }
 }
 

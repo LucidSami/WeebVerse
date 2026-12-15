@@ -13,6 +13,7 @@ import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import android.content.Context
 import com.weebverse.extension_bridge.logger.Logger
 import com.lagradost.cloudstream3.utils.AtomicMutableList
+import kotlinx.coroutines.CancellationException
 
 object APIHolder {
     val allProviders: AtomicMutableList<MainAPI> = AtomicMutableList()
@@ -22,7 +23,10 @@ object APIHolder {
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false).build()
 
     fun addPluginMapping(provider: MainAPI) {
-        if (!apis.contains(provider)) {
+        synchronized(apis) {
+            apis.removeAll {
+                it.sourcePlugin == provider.sourcePlugin && it.name.equals(provider.name, ignoreCase = true)
+            }
             apis.add(provider)
         }
     }
@@ -180,8 +184,9 @@ fun logError(e: Throwable) = MvvmMock.logError(e)
 inline fun <T> safe(f: () -> T): T? {
     return try {
         f()
-    } catch (e: Exception) {
-        logError(e)
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        logError(t)
         null
     }
 }
