@@ -107,11 +107,23 @@ class WeebVerseExoPlayerView(
         override fun run() {
             if (isDisposed) return
             emitProgress()
-            mainHandler.postDelayed(this, 250L)
+            val p = exoPlayer
+            if (p != null && (p.isPlaying || p.playbackState == Player.STATE_BUFFERING)) {
+                mainHandler.postDelayed(this, 250L)
+            }
+        }
+    }
+
+    private fun scheduleProgressUpdates() {
+        mainHandler.removeCallbacks(progressRunnable)
+        val p = exoPlayer ?: return
+        if (!isDisposed && (p.isPlaying || p.playbackState == Player.STATE_BUFFERING)) {
+            mainHandler.postDelayed(progressRunnable, 250L)
         }
     }
 
     init {
+        ExoVideoCache.onPlayerAttached()
         playerView.useController = false
         playerView.subtitleView?.visibility = View.GONE
         playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -148,7 +160,7 @@ class WeebVerseExoPlayerView(
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
         eventSink = null
-        ExoVideoCache.clearCacheAsync(context)
+        ExoVideoCache.onPlayerDetached()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -201,6 +213,7 @@ class WeebVerseExoPlayerView(
                         if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT,
                     )
                     p.seekTo(posMs.coerceAtLeast(0L))
+                    emitProgress()
                 }
                 result.success(null)
             }
@@ -388,7 +401,8 @@ class WeebVerseExoPlayerView(
         }
 
         mainHandler.removeCallbacks(progressRunnable)
-        mainHandler.post(progressRunnable)
+        emitProgress()
+        scheduleProgressUpdates()
     }
 
     private fun attachPlayerListeners(player: ExoPlayer) {
@@ -400,22 +414,26 @@ class WeebVerseExoPlayerView(
                 if (playbackState == Player.STATE_READY) {
                     applyDetectedVideoFrameRate(player)
                 }
+                emitProgress()
                 emitState(
                     isPlaying = player.isPlaying,
                     isBuffering = buffering,
                     isCompleted = completed,
                     speed = player.playbackParameters.speed,
                 )
+                scheduleProgressUpdates()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isDisposed) return
+                emitProgress()
                 emitState(
                     isPlaying = isPlaying,
                     isBuffering = player.playbackState == Player.STATE_BUFFERING,
                     isCompleted = player.playbackState == Player.STATE_ENDED,
                     speed = player.playbackParameters.speed,
                 )
+                scheduleProgressUpdates()
             }
 
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -566,13 +584,10 @@ class WeebVerseExoPlayerView(
         isLocalhost: Boolean,
         headers: Map<String, String>,
     ): OkHttpDataSource.Factory {
-        val client = OkHttpClient.Builder()
-            .retryOnConnectionFailure(true)
+        val client = sharedHttpClient.newBuilder()
             .connectTimeout(if (isLocalhost) 15L else 25L, TimeUnit.SECONDS)
             .readTimeout(if (isLocalhost) 120L else 45L, TimeUnit.SECONDS)
             .writeTimeout(30L, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
             .build()
 
         return OkHttpDataSource.Factory(client).apply {
@@ -1085,6 +1100,13 @@ class WeebVerseExoPlayerView(
     }
 
     companion object {
+        private val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
         private val TOP_ALIGN_TAG_REGEX = Regex("""\{[^}]*\\an[789](?=[\\}])""")
         private val ASS_DRAWING_SPAN_REGEX = Regex(
             """\{[^}]*\\p[1-9]\d*[^}]*\}.*?(?:\{[^}]*\\p0[^}]*\}|$)""",

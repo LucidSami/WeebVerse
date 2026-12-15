@@ -151,9 +151,14 @@ abstract class DownloadablePlugin {
         _client,
         forceRefresh: forceRefresh,
       );
-      final entry = entries.firstWhere(
-        (e) => e["name"] == name,
-        orElse: () => const {},
+      final targetPlatform = Platform.isIOS ? 'ios' : 'desktop';
+      final matching = entries.where((e) => e["name"] == name).toList();
+      final entry = matching.firstWhere(
+        (e) => e["platform"]?.toString().toLowerCase() == targetPlatform,
+        orElse: () => matching.firstWhere(
+          (e) => e["platform"] == null,
+          orElse: () => matching.isNotEmpty ? matching.first : const {},
+        ),
       );
 
       if (entry.isEmpty) {

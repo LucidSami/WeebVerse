@@ -71,6 +71,8 @@ class MediaReaderState extends State<MediaReader> {
     focusNode.dispose();
     itemPositionsListener.itemPositions.removeListener(_updateCurrentPage);
     pageController.removeListener(_onPageChanged);
+    pageController.dispose();
+    transformationController.dispose();
     if (Platform.isAndroid || Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
@@ -373,10 +375,22 @@ class _MangaPageImageState extends State<_MangaPageImage> {
       bool hasHeader(String name) =>
           headers.keys.any((k) => k.toLowerCase() == name.toLowerCase());
 
-      final rawHost = parsedRaw?.host;
+      String? lookupHostMap(Map<String, String> map, String host) {
+        final exact = map[host];
+        if (exact != null && exact.isNotEmpty) return exact;
+        final parts = host.split('.');
+        if (parts.length > 2) {
+          final parent = parts.sublist(parts.length - 2).join('.');
+          final parentVal = map[parent];
+          if (parentVal != null && parentVal.isNotEmpty) return parentVal;
+        }
+        return null;
+      }
+
+      final rawHost = parsedRaw?.host.toLowerCase();
       if (!hasHeader('User-Agent')) {
         final cachedUa = (rawHost != null && rawHost.isNotEmpty)
-            ? WeebVerseRuntimeBridge.userAgentMap[rawHost]
+            ? lookupHostMap(WeebVerseRuntimeBridge.userAgentMap, rawHost)
             : null;
         headers['User-Agent'] = (cachedUa != null && cachedUa.isNotEmpty)
             ? cachedUa
@@ -393,7 +407,9 @@ class _MangaPageImageState extends State<_MangaPageImage> {
           }
         }
       }
-      if (!hasHeader('Origin') && widget.source.managerId != 'aniyomi') {
+      if (!hasHeader('Origin') &&
+          widget.source.managerId != 'aniyomi' &&
+          widget.source.managerId != 'aniyomi_desktop') {
         final refKey = headers.keys.firstWhere(
           (k) => k.toLowerCase() == 'referer',
           orElse: () => '',
@@ -408,7 +424,8 @@ class _MangaPageImageState extends State<_MangaPageImage> {
         headers['Accept'] = 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8';
       }
       if (!hasHeader('Cookie') && rawHost != null && rawHost.isNotEmpty) {
-        final cachedCookies = WeebVerseRuntimeBridge.cookiesMap[rawHost];
+        final cachedCookies =
+            lookupHostMap(WeebVerseRuntimeBridge.cookiesMap, rawHost);
         if (cachedCookies != null && cachedCookies.isNotEmpty) {
           headers['Cookie'] = cachedCookies;
         }
@@ -422,7 +439,8 @@ class _MangaPageImageState extends State<_MangaPageImage> {
         httpHeaders: headers.isEmpty ? null : headers,
         fit: BoxFit.fitWidth,
         errorWidget: (context, url, error) {
-          final isAniyomi = widget.source.managerId == 'aniyomi' &&
+          final isAniyomi = (widget.source.managerId == 'aniyomi' ||
+                  widget.source.managerId == 'aniyomi_desktop') &&
               (widget.source.id?.isNotEmpty ?? false);
           if (!isAniyomi) {
             return _buildErrorWidget(error.toString());

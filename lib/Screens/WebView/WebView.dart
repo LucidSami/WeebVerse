@@ -54,6 +54,7 @@ class _WebViewState extends State<WebView> {
   }
 
   Timer? _cookieSyncTimer;
+  DateTime? _lastResourceSyncAt;
   bool _cloudflareResolved = false;
 
   Future<void> _syncCookies(WebUri url) async {
@@ -490,6 +491,13 @@ class _WebViewState extends State<WebView> {
             await _updateNavState();
           },
           onLoadResource: (_, _) async {
+            final now = DateTime.now();
+            if (_lastResourceSyncAt != null &&
+                now.difference(_lastResourceSyncAt!) <
+                    const Duration(milliseconds: 1500)) {
+              return;
+            }
+            _lastResourceSyncAt = now;
             final url = await _controller?.getUrl();
             if (url != null) {
               await _syncCookies(url);

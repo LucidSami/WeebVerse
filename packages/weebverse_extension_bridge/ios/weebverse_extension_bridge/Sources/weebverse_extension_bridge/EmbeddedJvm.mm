@@ -473,6 +473,12 @@ bool CreateJavaVMIfNeeded(JNIEnv **environment, NSError **error) {
     return false;
   }
   if (!CacheBridgeEntryPoints(*environment, error)) {
+    gEmbeddedBridgeClass = nullptr;
+    gLoadMethod = nullptr;
+    gCallMethod = nullptr;
+    gUnloadMethod = nullptr;
+    gPauseMethod = nullptr;
+    gResumeMethod = nullptr;
     return false;
   }
   Trace(@"embedded Java runtime initialization completed");
@@ -538,6 +544,27 @@ void SpawnJvmCallThread(dispatch_block_t block) {
   [EmbeddedJvmThread() enqueueBlock:block];
 }
 
+jstring NSStringToJString(JNIEnv *env, NSString *str) {
+  if (str == nil) return nullptr;
+  NSUInteger len = [str length];
+  std::vector<jchar> buf(len);
+  if (len > 0) {
+    [str getCharacters:buf.data() range:NSMakeRange(0, len)];
+  }
+  return env->NewString(buf.data(), static_cast<jsize>(len));
+}
+
+NSString *JStringToNSString(JNIEnv *env, jstring jstr) {
+  if (jstr == nullptr) return nil;
+  jsize len = env->GetStringLength(jstr);
+  const jchar *chars = env->GetStringChars(jstr, nullptr);
+  if (chars == nullptr) return nil;
+  NSString *out = [NSString stringWithCharacters:chars
+                                          length:static_cast<NSUInteger>(len)];
+  env->ReleaseStringChars(jstr, chars);
+  return out;
+}
+
 void AttachInvokeDetach(void (^body)(JNIEnv *env, NSString **result,
                                      NSError **error),
                         EmbeddedJvmResultCompletion completion) {
@@ -545,8 +572,12 @@ void AttachInvokeDetach(void (^body)(JNIEnv *env, NSString **result,
     @autoreleasepool {
       NSError *error = nil;
       NSString *result = nil;
+      os_unfair_lock_lock(&gJavaVMLock);
       JavaVM *vm = gJavaVM;
-      if (vm == nullptr) {
+      jclass bridgeClass = gEmbeddedBridgeClass;
+      jmethodID callMethod = gCallMethod;
+      os_unfair_lock_unlock(&gJavaVMLock);
+      if (vm == nullptr || bridgeClass == nullptr || callMethod == nullptr) {
         error = EmbeddedJvmError(
             2, @"The embedded Java runtime is not started yet.");
       } else {
@@ -608,19 +639,15 @@ void EmbeddedJvmCall(NSString *jarPath, NSString *requestJson,
                      EmbeddedJvmResultCompletion completion) {
   AttachInvokeDetach(
       ^(JNIEnv *env, NSString **result, NSError **error) {
-        jstring path = env->NewStringUTF(jarPath.UTF8String);
-        jstring request = env->NewStringUTF(requestJson.UTF8String);
+        jstring path = NSStringToJString(env, jarPath);
+        jstring request = NSStringToJString(env, requestJson);
         auto response = static_cast<jstring>(env->CallStaticObjectMethod(
             gEmbeddedBridgeClass, gCallMethod, path, request));
         if (env->ExceptionCheck()) {
           *error = EmbeddedJvmError(
               9, JavaExceptionMessage(env, @"The embedded bridge call failed."));
         } else if (response != nullptr) {
-          const char *utf8 = env->GetStringUTFChars(response, nullptr);
-          if (utf8 != nullptr) {
-            *result = [NSString stringWithUTF8String:utf8];
-            env->ReleaseStringUTFChars(response, utf8);
-          }
+          *result = JStringToNSString(env, response);
         }
         if (response != nullptr) {
           env->DeleteLocalRef(response);

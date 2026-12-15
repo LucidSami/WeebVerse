@@ -45,6 +45,16 @@ class MalScoreService {
   bool _isFlushingAnilistBatch = false;
   bool _hasPrimaryAnilistPending = false;
 
+  static const int _maxInMemoryEntries = 1500;
+
+  void _putBounded<V>(Map<String, V> map, String key, V value) {
+    map.remove(key);
+    map[key] = value;
+    while (map.length > _maxInMemoryEntries) {
+      map.remove(map.keys.first);
+    }
+  }
+
   static String _typeName(bool isAnime) => isAnime ? 'anime' : 'manga';
   static String _typedKey(int malId, bool isAnime) => '${_typeName(isAnime)}:$malId';
 
@@ -94,11 +104,11 @@ class MalScoreService {
     final diskKey = 'mal_score_${_typeName(isAnime)}_$malId';
     if (!_scoreNotifiers.containsKey(key)) {
       final diskScore = _scoreCache[key] ?? _readFreshDiskScore(diskKey);
-      if (diskScore != null) _scoreCache[key] = diskScore;
-      _scoreNotifiers[key] = ValueNotifier<double?>(initialScore ?? diskScore);
+      if (diskScore != null) _putBounded(_scoreCache, key, diskScore);
+      _putBounded(_scoreNotifiers, key, ValueNotifier<double?>(initialScore ?? diskScore));
     }
     if (initialScore != null && initialScore > 0 && (_scoreCache[key] == null || _scoreCache[key]! <= 0)) {
-      _scoreCache[key] = initialScore;
+      _putBounded(_scoreCache, key, initialScore);
       _writeDiskScore(diskKey, initialScore, ttl: positiveScoreTtl);
       _scoreNotifiers[key]!.value = initialScore;
     }
@@ -114,11 +124,11 @@ class MalScoreService {
     final diskKey = 'anilist_score_${_typeName(isAnime)}_$malId';
     if (!_anilistScoreNotifiers.containsKey(key)) {
       final diskScore = _anilistScoreCache[key] ?? _readFreshDiskScore(diskKey);
-      if (diskScore != null) _anilistScoreCache[key] = diskScore;
-      _anilistScoreNotifiers[key] = ValueNotifier<double?>(initialScore ?? diskScore);
+      if (diskScore != null) _putBounded(_anilistScoreCache, key, diskScore);
+      _putBounded(_anilistScoreNotifiers, key, ValueNotifier<double?>(initialScore ?? diskScore));
     }
     if (initialScore != null && initialScore > 0 && (_anilistScoreCache[key] == null || _anilistScoreCache[key]! <= 0)) {
-      _anilistScoreCache[key] = initialScore;
+      _putBounded(_anilistScoreCache, key, initialScore);
       _writeDiskScore(diskKey, initialScore, ttl: positiveScoreTtl);
       _anilistScoreNotifiers[key]!.value = initialScore;
     }
@@ -148,7 +158,7 @@ class MalScoreService {
           if (!_anilistScoreCache.containsKey(key)) {
             final disk = _readFreshDiskScore('anilist_score_${_typeName(isAnime)}_$malId');
             if (disk != null) {
-              _anilistScoreCache[key] = disk;
+              _putBounded(_anilistScoreCache, key, disk);
               _anilistScoreNotifiers[key]?.value = disk;
             }
           }
@@ -156,7 +166,7 @@ class MalScoreService {
           if (media.malScore == null && !_scoreCache.containsKey(key)) {
             final disk = _readFreshDiskScore('mal_score_${_typeName(isAnime)}_$malId');
             if (disk != null) {
-              _scoreCache[key] = disk;
+              _putBounded(_scoreCache, key, disk);
               _scoreNotifiers[key]?.value = disk;
             }
           }
@@ -181,7 +191,7 @@ class MalScoreService {
     // 2. Check persistent disk cache (respecting TTL)
     final diskScore = _readFreshDiskScore(diskKey);
     if (diskScore != null) {
-      _scoreCache[key] = diskScore;
+      _putBounded(_scoreCache, key, diskScore);
       _scoreNotifiers[key]?.value = diskScore;
       return (diskScore > 0) ? diskScore : null;
     }
@@ -274,20 +284,20 @@ class MalScoreService {
         _malFailureBackoff.remove(key);
         if (res.data!['mean'] != null) {
           final score = (res.data!['mean'] as num).toDouble();
-          _scoreCache[key] = score;
+          _putBounded(_scoreCache, key, score);
           _writeDiskScore(diskKey, score, ttl: positiveScoreTtl);
           _scoreNotifiers[key]?.value = score;
           if (!completer.isCompleted) completer.complete(score);
         } else {
           // Entry exists without a score yet: cache for 6h so newly airing shows auto-refresh
-          _scoreCache[key] = scoreNotFound;
+          _putBounded(_scoreCache, key, scoreNotFound);
           _writeDiskScore(diskKey, scoreNotFound, ttl: negativeScoreTtl);
           _scoreNotifiers[key]?.value = scoreNotFound;
           if (!completer.isCompleted) completer.complete(null);
         }
       } else if (res.statusCode == 404) {
         _malFailureBackoff.remove(key);
-        _scoreCache[key] = scoreNotFound;
+        _putBounded(_scoreCache, key, scoreNotFound);
         _writeDiskScore(diskKey, scoreNotFound, ttl: notFoundTtl);
         _scoreNotifiers[key]?.value = scoreNotFound;
         if (!completer.isCompleted) completer.complete(null);
@@ -323,7 +333,7 @@ class MalScoreService {
     // 2. Check persistent disk cache (respecting TTL)
     final diskScore = _readFreshDiskScore(diskKey);
     if (diskScore != null) {
-      _anilistScoreCache[key] = diskScore;
+      _putBounded(_anilistScoreCache, key, diskScore);
       _anilistScoreNotifiers[key]?.value = diskScore;
       return (diskScore > 0) ? diskScore : null;
     }
@@ -461,7 +471,7 @@ class MalScoreService {
               _anilistFailureBackoff.remove(key);
               final raw = (item['meanScore'] ?? item['averageScore']) as num?;
               final score = (raw != null && raw > 0) ? (raw.toDouble() / 10.0) : scoreNotFound;
-              _anilistScoreCache[key] = score;
+              _putBounded(_anilistScoreCache, key, score);
               _writeDiskScore(
                 diskKey,
                 score,
@@ -515,7 +525,7 @@ class MalScoreService {
           _anilistRetryCounts.remove(key);
           if (res.statusCode == 200) {
             _anilistFailureBackoff.remove(key);
-            _anilistScoreCache[key] = scoreNotFound;
+            _putBounded(_anilistScoreCache, key, scoreNotFound);
             _writeDiskScore(diskKey, scoreNotFound, ttl: negativeScoreTtl);
             _anilistScoreNotifiers[key]?.value = scoreNotFound;
           } else {

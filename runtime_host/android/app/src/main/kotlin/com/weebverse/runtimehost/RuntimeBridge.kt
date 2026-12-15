@@ -72,10 +72,10 @@ object RuntimeBridge {
         Log.e(TAG, "Uncaught RuntimeBridge coroutine error: ${throwable.message}", throwable)
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
-    private val csPathRegistry = mutableMapOf<String, String>() 
-    private val csMetadataRegistry = mutableMapOf<String, ProviderMetadata>() 
-    private val aniyomiPathRegistry = mutableMapOf<String, String>() 
-    private val aniyomiIsAnimeRegistry = mutableMapOf<String, Boolean>() 
+    private val csPathRegistry = ConcurrentHashMap<String, String>()
+    private val csMetadataRegistry = ConcurrentHashMap<String, ProviderMetadata>()
+    private val aniyomiPathRegistry = ConcurrentHashMap<String, String>()
+    private val aniyomiIsAnimeRegistry = ConcurrentHashMap<String, Boolean>()
     private val activeRequests = ConcurrentHashMap<String, Job>()
 
     private fun isCloudflareThrowable(t: Throwable?): Boolean {

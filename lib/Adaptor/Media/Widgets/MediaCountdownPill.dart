@@ -11,13 +11,30 @@ class MediaCountdownPill extends StatefulWidget {
   State<MediaCountdownPill> createState() => _MediaCountdownPillState();
 }
 
-class _MediaCountdownPillState extends State<MediaCountdownPill> {
+class _MediaCountdownPillState extends State<MediaCountdownPill>
+    with WidgetsBindingObserver {
   Timer? _timer;
+  bool _isResumed = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _startTimerIfNeeded();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
+    if (_isResumed == resumed) return;
+    _isResumed = resumed;
+    if (resumed) {
+      _startTimerIfNeeded();
+      if (mounted) setState(() {});
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
   }
 
   @override
@@ -31,6 +48,8 @@ class _MediaCountdownPillState extends State<MediaCountdownPill> {
 
   void _startTimerIfNeeded() {
     _timer?.cancel();
+    _timer = null;
+    if (!_isResumed) return;
     final remaining = _getRemainingSeconds();
     if (remaining != null && remaining > 0) {
       final interval = remaining > 86400
@@ -39,7 +58,16 @@ class _MediaCountdownPillState extends State<MediaCountdownPill> {
               ? const Duration(seconds: 60)
               : const Duration(seconds: 1);
       _timer = Timer.periodic(interval, (_) {
-        if (!mounted) return;
+        if (!mounted) {
+          _timer?.cancel();
+          _timer = null;
+          return;
+        }
+        final left = _getRemainingSeconds();
+        if (left == null || left <= 0) {
+          _timer?.cancel();
+          _timer = null;
+        }
         setState(() {});
       });
     }
@@ -47,7 +75,9 @@ class _MediaCountdownPillState extends State<MediaCountdownPill> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _timer = null;
     super.dispose();
   }
 

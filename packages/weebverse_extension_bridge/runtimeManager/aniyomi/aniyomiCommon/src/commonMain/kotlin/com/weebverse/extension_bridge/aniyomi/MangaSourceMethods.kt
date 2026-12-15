@@ -164,8 +164,8 @@ class MangaSourceMethods(sourceID: String) : AniyomiSourceMethods {
             url = chapter.url
             name = chapter.name
             date_upload = chapter.date_upload
-            episode_number = findChapterNumber(chapter.name)
-                ?: chapter.number?.toFloatOrNull()
+            episode_number = chapter.number?.toFloatOrNull()?.takeIf { it >= 0f }
+                ?: findChapterNumber(chapter.name)
                 ?: -1f
             fillermark = false
             scanlator = chapter.scanlators.takeIf { it.isNotEmpty() }?.joinToString(", ")
@@ -228,7 +228,7 @@ class MangaSourceMethods(sourceID: String) : AniyomiSourceMethods {
         runCatching { manga.url }.getOrElse { "[UNINITIALIZED_URL]" }
     private val REGEX_ITEM = "[\\s:.\\-]*(\\d+\\.?\\d*)[\\s:.\\-]*"
     private val REGEX_PART_NUMBER = "(?<!part\\s)\\b(\\d+)\\b"
-    private val REGEX_CHAPTER = "(chapter|chap|ch|c)${REGEX_ITEM}"
+    private val REGEX_CHAPTER = "\\b(chapter|chap|ch|c)${REGEX_ITEM}"
     fun findChapterNumber(text: String): Float? {
         val pattern: Pattern = Pattern.compile(REGEX_CHAPTER, Pattern.CASE_INSENSITIVE)
         val matcher: Matcher = pattern.matcher(text)

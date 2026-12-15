@@ -29,6 +29,8 @@ class TorrServerControllerSubprocess implements TorrServerController {
   AppLifecycleListener? _lifecycleListener;
   StreamSubscription<ProcessSignal>? _sigintSub;
   StreamSubscription<ProcessSignal>? _sigtermSub;
+  StreamSubscription<String>? _stdoutSub;
+  StreamSubscription<String>? _stderrSub;
   Directory? _currentDataDir;
 
   @override
@@ -129,8 +131,8 @@ class TorrServerControllerSubprocess implements TorrServerController {
         await pidFile.writeAsString(process.pid.toString());
       } catch (_) {}
 
-      process.stdout.transform(utf8.decoder).listen(_logProcessOutput);
-      process.stderr.transform(utf8.decoder).listen(_logProcessOutput);
+      _stdoutSub = process.stdout.transform(utf8.decoder).listen(_logProcessOutput);
+      _stderrSub = process.stderr.transform(utf8.decoder).listen(_logProcessOutput);
 
       unawaited(
         process.exitCode.then((code) {
@@ -171,6 +173,17 @@ class TorrServerControllerSubprocess implements TorrServerController {
     _process = null;
     _port = null;
     _restClient = null;
+    final stdoutSub = _stdoutSub;
+    final stderrSub = _stderrSub;
+    _stdoutSub = null;
+    _stderrSub = null;
+
+    try {
+      await stdoutSub?.cancel();
+    } catch (_) {}
+    try {
+      await stderrSub?.cancel();
+    } catch (_) {}
 
     if (restClient != null) {
       try {
@@ -278,10 +291,10 @@ class TorrServerControllerSubprocess implements TorrServerController {
 
     final portsToCheck = {targetPort, 8090};
     for (final port in portsToCheck) {
+      final probeClient = TorrServerRestClient(
+        Uri.parse('http://127.0.0.1:$port'),
+      );
       try {
-        final probeClient = TorrServerRestClient(
-          Uri.parse('http://127.0.0.1:$port'),
-        );
         final echo = await probeClient.echo(
           timeout: const Duration(milliseconds: 300),
         );
@@ -294,6 +307,8 @@ class TorrServerControllerSubprocess implements TorrServerController {
         }
       } catch (_) {
         // Port is clear.
+      } finally {
+        probeClient.close();
       }
     }
   }

@@ -20,6 +20,7 @@ class CdSource extends Source {
     super.supportsPopular,
     super.tvTypes,
     super.sourcePlugin,
+    super.managerId = 'cloudstream_desktop',
     this.internalName,
     this.pluginUrl,
   });
@@ -45,6 +46,7 @@ class CdSource extends Source {
       supportsPopular: json['supportsPopular'] ?? json['hasMainPage'] ?? false,
       tvTypes: parsedBase.tvTypes,
       sourcePlugin: parsedBase.sourcePlugin,
+      managerId: json['managerId']?.toString() ?? 'cloudstream_desktop',
       internalName: json['internalName'] ?? json['name'],
       pluginUrl: json['pluginUrl'] ?? json['plugin'] ?? json['url'],
     );

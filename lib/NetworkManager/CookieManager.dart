@@ -56,12 +56,15 @@ class CookieManager extends Interceptor {
 
   void _cleanup() {
     final persistent = _loadAll();
+    final beforeCount = persistent.length;
 
     persistent.removeWhere((_, cookie) => cookie.isExpired);
 
     _sessionCookies.removeWhere((_, cookie) => cookie.isExpired);
 
-    _saveAll(persistent);
+    if (persistent.length != beforeCount) {
+      _saveAll(persistent);
+    }
   }
 
   Iterable<StoredCookie> get _allCookies sync* {
@@ -115,10 +118,6 @@ class CookieManager extends Interceptor {
 
       return a.created.compareTo(b.created);
     });
-
-    if (_cache != null) {
-      _saveAll(_cache!);
-    }
 
     return result;
   }

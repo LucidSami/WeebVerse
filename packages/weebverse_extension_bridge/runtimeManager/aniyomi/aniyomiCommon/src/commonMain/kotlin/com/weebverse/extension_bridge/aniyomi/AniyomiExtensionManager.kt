@@ -8,15 +8,17 @@ import eu.kanade.tachiyomi.extension.manga.model.MangaExtension
 
 class AniyomiExtensionManager {
 
-    lateinit var installedAnimeExtensions: Map<AnimeExtension.Installed, String>
-    lateinit var installedMangaExtensions: Map<MangaExtension.Installed, String>
+    @Volatile
+    var installedAnimeExtensions: Map<AnimeExtension.Installed, String> = emptyMap()
+    @Volatile
+    var installedMangaExtensions: Map<MangaExtension.Installed, String> = emptyMap()
 
     fun fetchInstalledAnimeExtensions(
         path: String
     ): Map<AnimeExtension.Installed, String> = runCatching {
 
-        AnimeExtensionLoader.loadExtensions(path).apply {
-            installedAnimeExtensions = this
+        AnimeExtensionLoader.loadExtensions(path).also {
+            installedAnimeExtensions = it
         }
 
     }.getOrElse { e ->
@@ -26,15 +28,15 @@ class AniyomiExtensionManager {
             LogLevel.ERROR,
 
         )
-        emptyMap()
+        installedAnimeExtensions
     }
 
     fun fetchInstalledMangaExtensions(
         path: String
     ): Map<MangaExtension.Installed, String> = runCatching {
 
-        MangaExtensionLoader.loadExtensions(path).apply {
-            installedMangaExtensions = this
+        MangaExtensionLoader.loadExtensions(path).also {
+            installedMangaExtensions = it
         }
 
     }.getOrElse { e ->
@@ -43,6 +45,6 @@ class AniyomiExtensionManager {
             e,
             LogLevel.ERROR
         )
-        emptyMap()
+        installedMangaExtensions
     }
 }

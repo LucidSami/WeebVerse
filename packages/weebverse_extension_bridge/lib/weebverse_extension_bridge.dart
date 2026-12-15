@@ -26,3 +26,9 @@ export './Runtime/RuntimePaths.dart';
 export './Services/Aniyomi/AniyomiSourceMethods.dart' show AniyomiSourceMethods;
 export './Services/CloudStream/CloudStreamSourceMethods.dart'
     show CloudStreamSourceMethods;
+export './Services/LnReader/LnReaderSourceMethods.dart'
+    show LnReaderSourceMethods;
+export './Services/Mangayomi/MangayomiSourceMethods.dart'
+    show MangayomiSourceMethods;
+export './Services/Mangayomi/Util/lib.dart'
+    show invalidateExtensionService;

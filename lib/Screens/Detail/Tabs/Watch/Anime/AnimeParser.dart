@@ -147,12 +147,18 @@ class AnimeParser extends BaseParser {
   }
 
   @override
-  Future<void> searchMedia(source, mediaData, {onFinish}) async {
+  Future<void> searchMedia(
+    Source source,
+    Media mediaData, {
+    Function(DMedia? response)? onFinish,
+    bool bypassDirectSync = false,
+  }) async {
     currentMedia = mediaData;
     clearMediaContent();
-    super.searchMedia(
+    await super.searchMedia(
       source,
       mediaData,
+      bypassDirectSync: bypassDirectSync,
       onFinish: (r) => getEpisode(r, source),
     );
   }
@@ -173,15 +179,19 @@ class AnimeParser extends BaseParser {
   }
 
   void getEpisode(DMedia? media, Source source) async {
+    final gen = searchGeneration;
     if (media == null || media.url == null) {
       episodeList.value = {};
       return;
     }
+    final wasCachedMatch = usedCachedShowResponse;
+    final wasDirectSyncMatch = usedDirectSyncMatch;
 
     DMedia? m;
     try {
       m = await source.methods.getDetail(media);
     } catch (e, c) {
+      if (gen != searchGeneration) return;
       if (CloudflareHelper.isCloudflareError(e)) {
         error.value = ParserError(
           ErrorType.Cloudflare,
@@ -196,7 +206,14 @@ class AnimeParser extends BaseParser {
         debugPrint("Cloudflare challenge fetching media details: $e");
         return;
       }
-      if (usedCachedShowResponse && currentMedia != null) {
+      if (wasDirectSyncMatch && currentMedia != null) {
+        debugPrint(
+          'getDetail failed for direct getLoadUrl match; falling back to title search',
+        );
+        clearResponseCache(source, currentMedia!, bypassDirectSync: true);
+        return;
+      }
+      if (wasCachedMatch && currentMedia != null) {
         debugPrint(
           'getDetail failed for cached match; clearing stale ShowResponse and re-searching',
         );
@@ -212,12 +229,20 @@ class AnimeParser extends BaseParser {
       return;
     }
 
+    if (gen != searchGeneration) return;
     error.value = null;
     dataLoaded.value = true;
 
     final chapters = m.episodes;
     if (chapters == null || chapters.isEmpty) {
-      if (usedCachedShowResponse && currentMedia != null) {
+      if (wasDirectSyncMatch && currentMedia != null) {
+        debugPrint(
+          'Empty episodes for direct getLoadUrl match; falling back to title search',
+        );
+        clearResponseCache(source, currentMedia!, bypassDirectSync: true);
+        return;
+      }
+      if (wasCachedMatch && currentMedia != null) {
         debugPrint(
           'Empty episodes for cached match; clearing stale ShowResponse and re-searching',
         );
@@ -264,6 +289,7 @@ class AnimeParser extends BaseParser {
       sorted = processEpisodes(chapters);
     } else {
       sorted = await compute(processEpisodes, chapters);
+      if (gen != searchGeneration) return;
     }
 
     if (currentMedia != null) {
@@ -287,11 +313,13 @@ class AnimeParser extends BaseParser {
   var episodeDataLoaded = false.obs;
 
   Future<void> getEpisodeData(Media mediaData) async {
+    final gen = searchGeneration;
     currentMedia = mediaData;
     if (mediaData.simkl) {
       try {
         if (mediaData.isSimklShow) {
           final bySeason = await SimklQueries().getEpisodesBySeason(mediaData);
+          if (gen != searchGeneration) return;
           if (bySeason.isNotEmpty) {
             simklSeasonMetadata.assignAll(bySeason);
             if (episodeList.value != null && episodeList.value!.isNotEmpty) {
@@ -315,6 +343,7 @@ class AnimeParser extends BaseParser {
         Anify.fetchAndParseMetadata(mediaData),
         Kitsu.getKitsuEpisodesDetails(mediaData),
       ]);
+      if (gen != searchGeneration) return;
       anifyEpisodeList.value = results[0];
       kitsuEpisodeList.value = results[1];
       fillerEpisodesList.value = results[0];

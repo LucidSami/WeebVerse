@@ -84,13 +84,19 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         videoStreamEventChannel = EventChannel(binding.binaryMessenger, "cloudstreamExtensionBridge/videoStream")
         videoStreamEventChannel.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: MethodEventSink?) {
-                val args = arguments as? Map<*, *> ?: return
-                val epMap = toMapArg(args["episode"])
-                val apiName = (args["apiName"] as? String)
-                    ?: (args["sourceId"] as? String) ?: return
-                val url = (args["url"] as? String)
-                    ?: (epMap["url"] as? String) ?: return
-                val sessionToken = (args["parameters"] as? Map<String, Any?>)?.get("token") as? String
+                val args = arguments as? Map<*, *>
+                val epMap = args?.let { toMapArg(it["episode"]) } ?: emptyMap()
+                val apiName = (args?.get("apiName") as? String)
+                    ?: (args?.get("sourceId") as? String)
+                val url = (args?.get("url") as? String)
+                    ?: (epMap["url"] as? String)
+                if (args == null || apiName == null || url == null) {
+                    events?.endOfStream()
+                    return
+                }
+                val sessionToken = ((args["parameters"] as? Map<*, *>)?.get("token") as? String)
+                    ?: (args["token"] as? String)
+                    ?: "cs_${System.nanoTime()}"
                 val params = (args["parameters"] as? Map<String, Any?>)?.toMutableMap() ?: mutableMapOf()
                 if (args.containsKey("token")) {
                     params["token"] = args["token"]
@@ -98,6 +104,15 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 handleVideoStream(apiName, url, params, events, sessionToken)
             }
             override fun onCancel(arguments: Any?) {
+                val cancelArgs = arguments as? Map<*, *>
+                val cancelToken = ((cancelArgs?.get("parameters") as? Map<*, *>)?.get("token") as? String)
+                    ?: (cancelArgs?.get("token") as? String)
+                if (cancelToken != null && currentVideoStreamToken != null && cancelToken != currentVideoStreamToken) {
+                    scope.launch {
+                        try { call("cancelRequest", cancelToken) } catch (_: Throwable) {}
+                    }
+                    return
+                }
                 val oldToken = currentVideoStreamToken
                 currentVideoStreamToken = null
                 currentVideoStreamUrl = null
@@ -114,14 +129,20 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         aniyomiVideoStreamEventChannel = EventChannel(binding.binaryMessenger, "aniyomiExtensionBridge/videoStream")
         aniyomiVideoStreamEventChannel.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: MethodEventSink?) {
-                val args = arguments as? Map<*, *> ?: return
-                val sourceId = args["sourceId"] as? String ?: return
+                val args = arguments as? Map<*, *>
+                val sourceId = args?.get("sourceId") as? String
+                if (args == null || sourceId == null) {
+                    events?.endOfStream()
+                    return
+                }
                 val epMap = toMapArg(args["episode"]).toMutableMap()
                 if (epMap.isEmpty()) {
                     epMap["url"] = args["url"] ?: ""
                     epMap["name"] = args["name"] ?: ""
                 }
-                val sessionToken = (args["parameters"] as? Map<*, *>)?.get("token") as? String
+                val sessionToken = ((args["parameters"] as? Map<*, *>)?.get("token") as? String)
+                    ?: (args["token"] as? String)
+                    ?: "ani_${System.nanoTime()}"
                 val params = (args["parameters"] as? Map<String, Any?>)?.toMutableMap() ?: mutableMapOf()
                 if (args.containsKey("token")) {
                     params["token"] = args["token"]
@@ -129,6 +150,15 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 handleAniyomiVideoStream(sourceId, epMap, params, events, sessionToken)
             }
             override fun onCancel(arguments: Any?) {
+                val cancelArgs = arguments as? Map<*, *>
+                val cancelToken = ((cancelArgs?.get("parameters") as? Map<*, *>)?.get("token") as? String)
+                    ?: (cancelArgs?.get("token") as? String)
+                if (cancelToken != null && currentAniyomiVideoStreamToken != null && cancelToken != currentAniyomiVideoStreamToken) {
+                    scope.launch {
+                        try { call("cancelRequest", cancelToken) } catch (_: Throwable) {}
+                    }
+                    return
+                }
                 val oldToken = currentAniyomiVideoStreamToken
                 currentAniyomiVideoStreamToken = null
                 currentAniyomiVideoStreamUrl = null
@@ -667,6 +697,13 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         System.clearProperty("weebverse.ua.$host")
                         if (host.startsWith("www.")) {
                             System.clearProperty("weebverse.ua.${host.removePrefix("www.")}")
+                        }
+                        val parts = host.split(".")
+                        if (parts.size > 2) {
+                            val parentDomain = parts.drop(1).joinToString(".")
+                            if (parentDomain.contains(".")) {
+                                System.clearProperty("weebverse.ua.$parentDomain")
+                            }
                         }
                     }
                     result.success(null)

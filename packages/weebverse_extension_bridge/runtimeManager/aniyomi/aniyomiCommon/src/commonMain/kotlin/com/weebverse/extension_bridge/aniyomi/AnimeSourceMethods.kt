@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.animesource.online.ParsedAnimeHttpSource
 import eu.kanade.tachiyomi.animesource.sourcePreferences
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -60,24 +61,62 @@ class AnimeSourceMethods(sourceID: String) : AniyomiSourceMethods {
     override suspend fun getDetails(media: SAnime): Pair<SAnime, List<SEpisode>> = source.getAnimeDetails(media) to getEpisodeList(media)
 
 
-    suspend fun getEpisodeList(media: SAnime): List<SEpisode> {
-        runCatching {
-            return (source as? AnimeHttpSource? ?: source).getEpisodeList(media)
+    private fun isCloudflareThrowable(t: Throwable?): Boolean {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth < 8) {
+            val msg = cur.message ?: ""
+            if (msg.contains("CLOUDFLARE_CHALLENGE:", ignoreCase = true) ||
+                cur.javaClass.simpleName.contains("Cloudflare", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
 
+    private fun isFallbackEligible(t: Throwable): Boolean {
+        if (t is NotImplementedError ||
+            t is UnsupportedOperationException ||
+            t is AbstractMethodError ||
+            t is NoSuchMethodError
+        ) {
+            return true
+        }
+        val msg = t.message?.lowercase() ?: ""
+        return msg.contains("not implemented") || msg.contains("stub")
+    }
+
+    suspend fun getEpisodeList(media: SAnime): List<SEpisode> {
+        try {
+            return (source as? AnimeHttpSource? ?: source).getEpisodeList(media)
+        } catch (e: Throwable) {
+            if (e is CancellationException || isCloudflareThrowable(e) || !isFallbackEligible(e)) {
+                throw e
+            }
         }
 
-        val seasons = runCatching { source.getSeasonList(media) }.getOrElse {
-                throw UnsupportedOperationException(
-                    "This source does not support fetching episodes."
-                )
-            }
+        val seasons = try {
+            source.getSeasonList(media)
+        } catch (e: Throwable) {
+            if (e is CancellationException || isCloudflareThrowable(e)) throw e
+            throw UnsupportedOperationException(
+                "This source does not support fetching episodes.",
+                e
+            )
+        }
 
         val episodes = mutableListOf<SEpisode>()
 
         seasons.forEachIndexed { _, season ->
-            val seasonEpisodes = runCatching {
+            val seasonEpisodes = try {
                 source.getEpisodeList(season)
-            }.getOrNull() ?: emptyList()
+            } catch (e: Throwable) {
+                if (e is CancellationException || isCloudflareThrowable(e)) throw e
+                emptyList()
+            }
 
             seasonEpisodes.forEach { ep ->
                 ep.name = "${season.title}: ${ep.name}"
@@ -90,15 +129,25 @@ class AnimeSourceMethods(sourceID: String) : AniyomiSourceMethods {
     }
 
     override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val hosters = runCatching {
+        var cloudflareError: Throwable? = null
+
+        val hosters = try {
             source.getHosterList(episode)
-        }.getOrElse { emptyList() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            if (isCloudflareThrowable(e)) throw e
+            emptyList()
+        }
 
         // If hosters exist (lib 16), don't call deprecated getVideoList(episode) which throws
         val directVideos = if (hosters.isEmpty()) {
-            runCatching {
+            try {
                 source.getVideoList(episode)
-            }.getOrElse { emptyList() }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (isCloudflareThrowable(e)) cloudflareError = e
+                emptyList()
+            }
         } else {
             emptyList()
         }
@@ -121,9 +170,15 @@ class AnimeSourceMethods(sourceID: String) : AniyomiSourceMethods {
                     async(Dispatchers.IO) {
                         val videos = when {
                             !hoster.videoList.isNullOrEmpty() -> hoster.videoList
-                            else -> runCatching {
+                            else -> try {
                                 source.getVideoList(hoster)
-                            }.getOrElse { emptyList() }
+                            } catch (e: Throwable) {
+                                if (e is CancellationException) throw e
+                                if (isCloudflareThrowable(e) && cloudflareError == null) {
+                                    cloudflareError = e
+                                }
+                                emptyList()
+                            }
                         }
 
                         videos.map { video ->
@@ -170,6 +225,10 @@ class AnimeSourceMethods(sourceID: String) : AniyomiSourceMethods {
                 else it.videoTitle
             }
             .filter { (it.videoUrl.isNotBlank() && it.videoUrl != "null") || (it.url.isNotBlank() && it.url != "null") }
+
+        if (allVideos.isEmpty() && cloudflareError != null) {
+            throw cloudflareError!!
+        }
 
         return runCatching {
             if (source is AnimeHttpSource) (source as AnimeHttpSource).run { allVideos.sortVideos() } else allVideos

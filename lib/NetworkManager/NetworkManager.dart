@@ -17,7 +17,7 @@ import 'LogInterceptor.dart';
 
 class NetworkManager extends GetxController {
   String _userAgent = _buildUserAgent();
-  late RhttpClient _client;
+  RhttpClient? _client;
   late final _DelegatingHttpClient _delegatingClient = _DelegatingHttpClient(
     this,
   );
@@ -26,10 +26,10 @@ class NetworkManager extends GetxController {
   String get userAgent => _userAgent;
 
   RhttpClient get client {
-    if (_clientDisposed) {
+    if (_clientDisposed || _client == null) {
       _initClient();
     }
-    return _client;
+    return _client!;
   }
 
   http.Client get compatibleClient => _delegatingClient;
@@ -60,8 +60,14 @@ class NetworkManager extends GetxController {
     WeebVerseRuntimeBridge.userAgentMap[''] = ua;
     unawaited(WeebVerseRuntimeBridge.setUserAgent('', ua));
     if (changed) {
+      final oldClient = _client;
       _delegatingClient.invalidate();
       _initClient();
+      if (oldClient != null) {
+        try {
+          oldClient.dispose();
+        } catch (_) {}
+      }
     }
   }
 
@@ -112,7 +118,7 @@ class NetworkManager extends GetxController {
         settings: clientSettings,
       );
 
-      return _client;
+      return _client!;
     } catch (_) {
       rethrow;
     }
@@ -289,7 +295,10 @@ class NetworkManager extends GetxController {
   void onClose() {
     _clientDisposed = true;
     _delegatingClient.invalidate();
-    _client.dispose();
+    try {
+      _client?.dispose();
+    } catch (_) {}
+    _client = null;
     super.onClose();
   }
 }

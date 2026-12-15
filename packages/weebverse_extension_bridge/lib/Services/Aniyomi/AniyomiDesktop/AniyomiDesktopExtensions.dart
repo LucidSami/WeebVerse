@@ -8,12 +8,14 @@ import 'package:path/path.dart' as p;
 
 import '../../../Engines/JavaEngine/Bridge/JniBridge.dart';
 import '../../../Engines/JavaEngine/Bridge/JavaBridgeFactory.dart';
+import '../../../Engines/JavaEngine/Bridge/SidecarBridge.dart';
+import '../../../Engines/JavaEngine/JavaBridgeServer.dart';
 import '../../../Extensions/DownloadablePlugin.dart';
 import '../../../Extensions/ExtensionBridge.dart';
 import '../../../Extensions/ExtensionSettings.dart';
 import '../../../Logger.dart';
 import '../../../NetworkClient.dart';
-import '../../../weebverse_extension_bridge.dart';
+import '../../../weebverse_extension_bridge.dart' hide SidecarBridge;
 import '../../Network.dart';
 import '../../Shared/PackagedSource.dart';
 import '../../Shared/TachiyomiJniDesktopExtension.dart';
@@ -73,6 +75,12 @@ class AniyomiDesktopExtensions extends Extension
     final filePath = await plugin.getPath();
 
     await BridgeChannels.init();
+
+    await JavaBridgeServer.ensureSharedStarted();
+
+    if (jni is SidecarBridge) {
+      (jni as SidecarBridge).onProcessExit = resetInitialization;
+    }
 
     await jni.init(pluginJarPath: filePath);
 

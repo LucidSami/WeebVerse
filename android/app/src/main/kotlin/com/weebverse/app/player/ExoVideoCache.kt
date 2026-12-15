@@ -23,6 +23,23 @@ object ExoVideoCache {
     @Volatile
     private var instance: SimpleCache? = null
 
+    @Volatile
+    private var activeViewCount: Int = 0
+
+    @Synchronized
+    fun onPlayerAttached() {
+        activeViewCount++
+    }
+
+    @Synchronized
+    fun onPlayerDetached() {
+        if (activeViewCount > 0) {
+            activeViewCount--
+        }
+    }
+
+    fun hasActivePlayers(): Boolean = activeViewCount > 0
+
     fun cacheDir(context: Context): File = File(context.cacheDir, CACHE_DIR_NAME)
 
     @Synchronized
@@ -47,7 +64,8 @@ object ExoVideoCache {
     }
 
     @Synchronized
-    fun clearCache(context: Context) {
+    fun clearCache(context: Context, onlyIfNoActivePlayers: Boolean = false) {
+        if (onlyIfNoActivePlayers && activeViewCount > 0) return
         val appContext = context.applicationContext
         val cache = instance
         if (cache != null) {

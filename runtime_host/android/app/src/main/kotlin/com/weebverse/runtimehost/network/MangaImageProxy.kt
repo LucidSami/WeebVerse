@@ -108,6 +108,10 @@ object MangaImageProxy {
         } catch (_: Exception) {}
         serverSocket = null
         port = 0
+        try {
+            clientExecutor?.shutdownNow()
+        } catch (_: Exception) {}
+        clientExecutor = null
     }
 
     private fun handleClient(client: Socket) {
@@ -221,11 +225,13 @@ object MangaImageProxy {
                         throw e
                     }
                 }
-                if (response.isSuccessful) {
-                    val bytes = response.body.bytes()
-                    val contentType = response.body.contentType()?.toString() ?: "image/jpeg"
-                    ResponseData(bytes, contentType)
-                } else null
+                response.use { res ->
+                    if (res.isSuccessful) {
+                        val bytes = res.body.bytes()
+                        val contentType = res.body.contentType()?.toString() ?: "image/jpeg"
+                        ResponseData(bytes, contentType)
+                    } else null
+                }
             } catch (e: Exception) {
                 System.err.println("[ERROR] fetchImage failed in proxy: ${e.message}")
                 e.printStackTrace()

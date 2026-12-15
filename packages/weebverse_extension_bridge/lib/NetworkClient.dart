@@ -225,12 +225,16 @@ class _NetworkContextInterceptor implements HttpInterceptor {
       var isCloudflare = mitigated == 'challenge' ||
           (server.contains('cloudflare') && cfRay != null && cfRay.isNotEmpty);
 
-      if (!isCloudflare && server.contains('cloudflare') && response is http.Response) {
-        final lowerBody = response.body.toLowerCase();
-        isCloudflare = lowerBody.contains('challenges.cloudflare.com') ||
-            lowerBody.contains('just a moment') ||
-            lowerBody.contains('cf-browser-verification') ||
-            lowerBody.contains('turnstile');
+      if (!isCloudflare && server.contains('cloudflare')) {
+        if (response is http.Response) {
+          final lowerBody = response.body.toLowerCase();
+          isCloudflare = lowerBody.contains('challenges.cloudflare.com') ||
+              lowerBody.contains('just a moment') ||
+              lowerBody.contains('cf-browser-verification') ||
+              lowerBody.contains('turnstile');
+        } else if (response is http.StreamedResponse) {
+          isCloudflare = true;
+        }
       }
 
       if (isCloudflare) {

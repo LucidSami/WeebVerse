@@ -16,16 +16,26 @@ class SidecarBridge implements JavaBridge {
   Process? _process;
 
   StreamSubscription<String>? _stdoutSub;
+  StreamSubscription<String>? _stderrSub;
 
   final _pending = <int, Completer<dynamic>>{};
 
   int _nextId = 0;
 
   bool _initialized = false;
+  bool _disposed = false;
+
+  /// Invoked when the sidecar JVM exits unexpectedly (not via [dispose]),
+  /// allowing the owning [Extension] to reset its initialization state so the
+  /// next call respawns the process cleanly.
+  void Function()? onProcessExit;
+
+  bool get isAlive => _initialized && _process != null;
 
   @override
   Future<void> init({required String pluginJarPath}) async {
-    if (_initialized) return;
+    if (_initialized && _process != null) return;
+    _disposed = false;
 
     Logger.log('Starting sidecar: $pluginJarPath');
     final javaPath = await JavaRuntimeManager.ensureInstalled();
@@ -53,22 +63,29 @@ class SidecarBridge implements JavaBridge {
         .transform(const LineSplitter())
         .listen(_handleLine);
 
-    _process!.stderr
+    _stderrSub = _process!.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .listen((line) {
       Logger.log('[SIDECAR] $line');
     });
 
+    final currentProcess = _process!;
     unawaited(
-      _process!.exitCode.then((code) {
+      currentProcess.exitCode.then((code) {
         Logger.log('Sidecar exited with code $code');
 
         // Without this, every call() made after the sidecar dies still
         // passes the `_initialized` guard, writes to a dead stdin, and
         // waits out the full _callTimeout with no chance of a response -
         // this makes those calls fail immediately instead.
-        _initialized = false;
-        _process = null;
+        if (_process == currentProcess) {
+          _initialized = false;
+          _process = null;
+          _stdoutSub?.cancel();
+          _stdoutSub = null;
+          _stderrSub?.cancel();
+          _stderrSub = null;
+        }
 
         for (final c in _pending.values) {
           if (!c.isCompleted) {
@@ -77,6 +94,10 @@ class SidecarBridge implements JavaBridge {
         }
 
         _pending.clear();
+
+        if (!_disposed) {
+          onProcessExit?.call();
+        }
       }),
     );
 
@@ -148,7 +169,15 @@ class SidecarBridge implements JavaBridge {
         },
       );
 
-      final decoded = _toDart(jsonDecode(result as String));
+      final dynamic rawDecoded = result is String
+          ? (result.trim().isEmpty ? null : jsonDecode(result))
+          : result;
+
+      if (rawDecoded == null) {
+        return null as T;
+      }
+
+      final decoded = _toDart(rawDecoded);
 
       if (decoded is List && decoded.every((e) => e is Map<String, dynamic>)) {
         return List<Map<String, dynamic>>.from(decoded) as T;
@@ -190,18 +219,34 @@ class SidecarBridge implements JavaBridge {
 
   @override
   void dispose() {
+    _disposed = true;
     _stdoutSub?.cancel();
+    _stdoutSub = null;
+    _stderrSub?.cancel();
+    _stderrSub = null;
 
-    _process?.kill();
+    final proc = _process;
+    _process = null;
+    _initialized = false;
+
+    if (proc != null) {
+      proc.kill();
+      unawaited(
+        proc.exitCode
+            .timeout(const Duration(seconds: 1))
+            .catchError((_) {
+              proc.kill(ProcessSignal.sigkill);
+              return -1;
+            }),
+      );
+    }
 
     for (final c in _pending.values) {
-      c.completeError(Exception('Bridge disposed'));
+      if (!c.isCompleted) {
+        c.completeError(Exception('Bridge disposed'));
+      }
     }
 
     _pending.clear();
-
-    _process = null;
-
-    _initialized = false;
   }
 }

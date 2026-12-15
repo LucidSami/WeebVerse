@@ -80,7 +80,7 @@ class WeebVerseExoPlayerPlugin : FlutterPlugin, ActivityAware, MethodChannel.Met
             }
             "clearCache" -> {
                 scope.launch {
-                    ExoVideoCache.clearCache(ctx)
+                    ExoVideoCache.clearCache(ctx, onlyIfNoActivePlayers = true)
                     withContext(Dispatchers.Main) {
                         result.success(null)
                     }

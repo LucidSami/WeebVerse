@@ -144,10 +144,19 @@ class MangayomiExtensions extends Extension {
     throw Exception("Extension download failed for all candidate URLs");
   }
 
+  final Map<String, Stream<double>> _installsInFlight = {};
+  final Map<String, Stream<double>> _updatesInFlight = {};
+
+  @override
   Stream<double> installSource(Source source) {
+    final id = source.id;
+    if (id != null && _installsInFlight.containsKey(id)) {
+      return _installsInFlight[id]!;
+    }
     // No streamed download here - Mangayomi sources are small JS/Dart
     // scripts, not a binary worth byte-progress.
-    return progressStream((_) async {
+    late final Stream<double> stream;
+    stream = progressStream((_) async {
       final m = source as MSource;
       final type = m.itemType!;
       try {
@@ -193,8 +202,16 @@ class MangayomiExtensions extends Extension {
       } catch (e) {
         Logger.log("Install failed ${m.id}: $e");
         rethrow;
+      } finally {
+        if (id != null && _installsInFlight[id] == stream) {
+          _installsInFlight.remove(id);
+        }
       }
     });
+    if (id != null) {
+      _installsInFlight[id] = stream;
+    }
+    return stream;
   }
 
   @override
@@ -231,58 +248,73 @@ class MangayomiExtensions extends Extension {
 
   @override
   Stream<double> updateSource(Source source) {
-    return progressStream((_) async {
-      final s = source as MSource;
-      final type = s.itemType!;
-      final (sourceCode, workingUrl) = await _fetchSourceCodeWithCandidates(s, type);
-
-      invalidateExtensionService(s.id);
-
-      final installed = _loadInstalled(type);
-
-      final index = installed.indexWhere((e) => e.id == s.id);
-      if (index == -1) return;
-
-      final raw = state(type).rawAvailable.value;
-      final repoMatch = raw
-          .whereType<MSource>()
-          .where(
-            (e) =>
-                e.id == s.id ||
-                (e.name != null &&
-                    s.name != null &&
-                    e.name!.toLowerCase() == s.name!.toLowerCase()),
-          )
-          .firstOrNull;
-
-      installed[index] = installed[index]
-        ..sourceCode = sourceCode
-        ..sourceCodeUrl = workingUrl
-        ..sourceCodeLanguage =
-            repoMatch?.sourceCodeLanguage ?? installed[index].sourceCodeLanguage
-        ..version = repoMatch?.version ?? s.versionLast ?? s.version
-        ..versionLast = null
-        ..iconUrl = repoMatch?.iconUrl ?? installed[index].iconUrl
-        ..baseUrl = repoMatch?.baseUrl ?? installed[index].baseUrl
-        ..isNsfw = repoMatch?.isNsfw ?? installed[index].isNsfw
-        ..hasUpdate = false;
-
-      String headers = installed[index].headers ?? '{}';
+    final id = source.id;
+    if (id != null && _updatesInFlight.containsKey(id)) {
+      return _updatesInFlight[id]!;
+    }
+    late final Stream<double> stream;
+    stream = progressStream((_) async {
       try {
-        final service = getExtensionService(installed[index]);
+        final s = source as MSource;
+        final type = s.itemType!;
+        final (sourceCode, workingUrl) = await _fetchSourceCodeWithCandidates(s, type);
+
+        invalidateExtensionService(s.id);
+
+        final installed = _loadInstalled(type);
+
+        final index = installed.indexWhere((e) => e.id == s.id);
+        if (index == -1) return;
+
+        final raw = state(type).rawAvailable.value;
+        final repoMatch = raw
+            .whereType<MSource>()
+            .where(
+              (e) =>
+                  e.id == s.id ||
+                  (e.name != null &&
+                      s.name != null &&
+                      e.name!.toLowerCase() == s.name!.toLowerCase()),
+            )
+            .firstOrNull;
+
+        installed[index] = installed[index]
+          ..sourceCode = sourceCode
+          ..sourceCodeUrl = workingUrl
+          ..sourceCodeLanguage =
+              repoMatch?.sourceCodeLanguage ?? installed[index].sourceCodeLanguage
+          ..version = repoMatch?.version ?? s.versionLast ?? s.version
+          ..versionLast = null
+          ..iconUrl = repoMatch?.iconUrl ?? installed[index].iconUrl
+          ..baseUrl = repoMatch?.baseUrl ?? installed[index].baseUrl
+          ..isNsfw = repoMatch?.isNsfw ?? installed[index].isNsfw
+          ..hasUpdate = false;
+
+        String headers = installed[index].headers ?? '{}';
         try {
-          headers = jsonEncode(service.getHeaders());
-        } catch (_) {} finally {
-          releaseExtensionService(installed[index], service);
+          final service = getExtensionService(installed[index]);
+          try {
+            headers = jsonEncode(service.getHeaders());
+          } catch (_) {} finally {
+            releaseExtensionService(installed[index], service);
+          }
+        } catch (_) {}
+        installed[index].headers = headers;
+
+        _saveInstalled(installed, type);
+
+        state(type).installed.value = List.unmodifiable(installed);
+        detectUpdates(raw, type);
+      } finally {
+        if (id != null && _updatesInFlight[id] == stream) {
+          _updatesInFlight.remove(id);
         }
-      } catch (_) {}
-      installed[index].headers = headers;
-
-      _saveInstalled(installed, type);
-
-      state(type).installed.value = List.unmodifiable(installed);
-      detectUpdates(raw, type);
+      }
     });
+    if (id != null) {
+      _updatesInFlight[id] = stream;
+    }
+    return stream;
   }
 
   @override

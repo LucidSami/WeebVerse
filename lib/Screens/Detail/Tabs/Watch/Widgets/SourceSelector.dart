@@ -33,10 +33,24 @@ class SourceSelector extends StatefulWidget {
   });
 
   @override
-  State<StatefulWidget> createState() => _SourceSelectorState();
+  State<StatefulWidget> createState() => _SourceSelectionState();
 }
 
-class _SourceSelectorState extends State<SourceSelector> {
+class _SourceSelectionState extends State<SourceSelector> {
+  DateTime? _lastReloadAt;
+
+  bool _isSameSource(Source? a, Source b) {
+    if (a == null) return false;
+    if (identical(a, b)) return true;
+    final aPlugin = a is CSource ? a.sourcePlugin : null;
+    final bPlugin = b is CSource ? b.sourcePlugin : null;
+    return a.id == b.id &&
+        a.managerId == b.managerId &&
+        a.name == b.name &&
+        a.lang == b.lang &&
+        aPlugin == bPlugin;
+  }
+
   @override
   Widget build(BuildContext context) {
     final itemType = BaseParser.itemTypeForMedia(widget.mediaData);
@@ -59,12 +73,13 @@ class _SourceSelectorState extends State<SourceSelector> {
       );
     }
     String nameAndLang(Source source) {
+      final safeName = source.name ?? 'Unknown';
       bool isDuplicateName =
           sources.where((s) => s.name == source.name).length > 1;
 
       return isDuplicateName
-          ? '${source.name!} - ${completeLanguageName(source.lang!.toLowerCase())}'
-          : source.name!;
+          ? '$safeName - ${completeLanguageName((source.lang ?? 'all').toLowerCase())}'
+          : safeName;
     }
 
     var lastUsedSource = widget.mediaData.settings.lastUsedSource;
@@ -96,7 +111,7 @@ class _SourceSelectorState extends State<SourceSelector> {
                   source = sources.firstWhereOrNull(
                           (e) => nameAndLang(e) == lastUsedSource!) ??
                       sources.first;
-                  if (widget.currentSource?.id != source.id) {
+                  if (!_isSameSource(widget.currentSource, source)) {
                     widget.onSourceChange(source);
                   }
                 },
@@ -105,7 +120,15 @@ class _SourceSelectorState extends State<SourceSelector> {
                   if (!isSelected) return const SizedBox();
                   return IconButton(
                     icon: const Icon(Icons.refresh, size: 18),
+                    tooltip: 'Refresh extension',
                     onPressed: () {
+                      final now = DateTime.now();
+                      if (_lastReloadAt != null &&
+                          now.difference(_lastReloadAt!) <
+                              const Duration(milliseconds: 400)) {
+                        return;
+                      }
+                      _lastReloadAt = now;
                       widget.reload();
                       setState(() {});
                     },

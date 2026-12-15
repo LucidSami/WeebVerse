@@ -20,6 +20,7 @@ import '../../DataClass/Media.dart';
 import '../../Functions/Function.dart';
 import '../../Preferences/PrefManager.dart';
 import '../../Services/MediaService.dart';
+import '../../Services/TrackSyncManager.dart';
 import '../../Theme/LanguageSwitcher.dart';
 import '../../Theme/ThemeProvider.dart';
 import '../../Widgets/CachedNetworkImage.dart';
@@ -39,6 +40,7 @@ class MediaInfoPage extends StatefulWidget {
 class MediaInfoPageState extends State<MediaInfoPage> {
   final _selectedIndex = 0.obs;
   late MediaPageViewModel _viewModel;
+  late final String _vmTag;
 
   late PageController pageController = PageController();
   late Media mediaData;
@@ -54,9 +56,10 @@ class MediaInfoPageState extends State<MediaInfoPage> {
       widget.mediaData,
       context.currentService(listen: false),
     );
+    _vmTag = "${widget.mediaData.id.toString()}-${service.getName}";
     _viewModel = Get.put(
       MediaPageViewModel(),
-      tag: "${widget.mediaData.id.toString()}-${service.getName}",
+      tag: _vmTag,
     );
 
     var key = "${service.getName}-${widget.mediaData.id}-Settings";
@@ -94,11 +97,6 @@ class MediaInfoPageState extends State<MediaInfoPage> {
     reload;
     super.initState();
     loadMediaData();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (loadData(PrefName.useCoverTheme)) {
-        loadCustomTheme(widget.mediaData.cover);
-      }
-    });
   }
 
   bool? _lastDarkMode;
@@ -124,6 +122,9 @@ class MediaInfoPageState extends State<MediaInfoPage> {
     reload.dispose();
     pageController.dispose();
     Refresh.activity.remove(widget.mediaData.id);
+    if (Get.isRegistered<MediaPageViewModel>(tag: _vmTag)) {
+      Get.delete<MediaPageViewModel>(tag: _vmTag);
+    }
   }
 
   late var loaded =
@@ -131,6 +132,26 @@ class MediaInfoPageState extends State<MediaInfoPage> {
 
   Future<void> loadMediaData() async {
     final enriched = await _viewModel.getMediaDetails(widget.mediaData, context);
+    if (!widget.mediaData.simkl) {
+      final isAnime = widget.mediaData.anime != null;
+      final recent = TrackSyncManager.instance.getRecentProgress(enriched.id, isAnime: isAnime) ??
+          (enriched.idMAL != null
+              ? TrackSyncManager.instance.getRecentProgress(enriched.idMAL!, isAnime: isAnime)
+              : null) ??
+          (enriched.idAnilist != null
+              ? TrackSyncManager.instance.getRecentProgress(enriched.idAnilist!, isAnime: isAnime)
+              : null);
+      if (recent != null && recent > (enriched.userProgress ?? -1)) {
+        enriched.userProgress = recent;
+      }
+      final cachedUserMedia = TrackSyncManager.instance.getUserMedia(enriched.id, isAnime: isAnime);
+      if (cachedUserMedia != null && cachedUserMedia.userStatus != null) {
+        enriched.userStatus = cachedUserMedia.userStatus;
+        if ((cachedUserMedia.userProgress ?? 0) > (enriched.userProgress ?? 0)) {
+          enriched.userProgress = cachedUserMedia.userProgress;
+        }
+      }
+    }
     if (mounted) {
       setState(() {
         mediaData = enriched;
@@ -144,7 +165,9 @@ class MediaInfoPageState extends State<MediaInfoPage> {
     var theme = context.themeNotifier.isDarkMode
         ? getImageDarkTheme(cover)
         : getImageLightTheme(cover);
-    customTheme = await theme;
+    final resolved = await theme;
+    if (!mounted) return;
+    customTheme = resolved;
     setState(() {});
   }
 

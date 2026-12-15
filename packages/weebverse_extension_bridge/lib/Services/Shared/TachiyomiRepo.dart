@@ -51,6 +51,12 @@ String tachiyomiIndexUrl(String repoUrl) {
 /// * `github.com/<owner>/<repo>/raw/<branch>/<path>`
 String? tachiyomiFallbackRepoUrl(String repoUrl) {
   try {
+    final uri = Uri.tryParse(repoUrl.trim());
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host != 'github.com' && host != 'raw.githubusercontent.com') {
+      return null;
+    }
+
     final stripped = repoUrl
         .replaceFirst(RegExp(r'^https?://'), '')
         .replaceAll(RegExp(r'/+$'), '');

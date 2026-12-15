@@ -121,7 +121,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             } catch (e: NotImplementedError) {
                 Logger.log("'${provider.name}' does not implement getMainPage, falling back to search.")
             } catch (e: Throwable) {
-                if (e is CancellationException) throw e
+                if (e is CancellationException || isCloudflareThrowable(e)) throw e
                 Logger.log("'${provider.name}' getMainPage failed, falling back to search: ${e.message}")
             }
         }
@@ -143,7 +143,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                 }
             } catch (_: NotImplementedError) {
             } catch (e: Throwable) {
-                if (e is CancellationException) throw e
+                if (e is CancellationException || isCloudflareThrowable(e)) throw e
                 Logger.log("'${provider.name}' getLatestUpdates getMainPage failed: ${e.message}")
             }
         }

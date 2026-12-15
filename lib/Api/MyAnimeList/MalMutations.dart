@@ -96,11 +96,13 @@ class MalMutations extends Mutations {
             if (Mal.episodesWatched != null) {
               Mal.episodesWatched = Mal.episodesWatched! + delta;
               saveData(PrefName.malEpisodesWatched, Mal.episodesWatched!);
+              Mal.notifyStatsChanged();
             }
           } else {
             if (Mal.chapterRead != null) {
               Mal.chapterRead = Mal.chapterRead! + delta;
               saveData(PrefName.malChaptersRead, Mal.chapterRead!);
+              Mal.notifyStatsChanged();
             }
           }
         }

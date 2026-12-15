@@ -80,12 +80,18 @@ class MangaParser extends BaseParser {
   }
 
   @override
-  Future<void> searchMedia(source, mediaData, {onFinish}) async {
+  Future<void> searchMedia(
+    Source source,
+    Media mediaData, {
+    Function(DMedia? response)? onFinish,
+    bool bypassDirectSync = false,
+  }) async {
     currentMedia = mediaData;
     clearMediaContent();
-    super.searchMedia(
+    await super.searchMedia(
       source,
       mediaData,
+      bypassDirectSync: bypassDirectSync,
       onFinish: (r) => getChapter(r, source),
     );
   }
@@ -106,16 +112,19 @@ class MangaParser extends BaseParser {
   }
 
   void getChapter(DMedia? media, Source source) async {
+    final gen = searchGeneration;
     if (media == null || media.url == null) {
       chapterList.value = <DEpisode>[];
-      error.value = ParserError(ErrorType.NotFound, "Media or URL is missing");
+      error.value ??= ParserError(ErrorType.NotFound, "Media or URL is missing");
       return;
     }
+    final wasCachedMatch = usedCachedShowResponse;
 
     DMedia? m;
     try {
       m = await source.methods.getDetail(media);
     } catch (e, c) {
+      if (gen != searchGeneration) return;
       Object detailErr = e;
       if (!CloudflareHelper.isCloudflareError(e) &&
           media.url != null &&
@@ -138,6 +147,7 @@ class MangaParser extends BaseParser {
           detailErr = e2;
         }
       }
+      if (gen != searchGeneration) return;
       if (m == null) {
         if (CloudflareHelper.isCloudflareError(detailErr)) {
           error.value = ParserError(
@@ -152,7 +162,7 @@ class MangaParser extends BaseParser {
           chapterList.value = <DEpisode>[];
           return;
         }
-        if (usedCachedShowResponse && currentMedia != null) {
+        if (wasCachedMatch && currentMedia != null) {
           debugPrint(
             'getDetail failed for cached manga/novel match; clearing stale ShowResponse and re-searching',
           );
@@ -166,11 +176,12 @@ class MangaParser extends BaseParser {
       }
     }
 
+    if (gen != searchGeneration) return;
     error.value = null;
     dataLoaded.value = true;
 
     if (m.episodes == null || m.episodes!.isEmpty) {
-      if (usedCachedShowResponse && currentMedia != null) {
+      if (wasCachedMatch && currentMedia != null) {
         debugPrint(
           'Empty chapters for cached match; clearing stale ShowResponse and re-searching',
         );

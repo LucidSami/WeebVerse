@@ -132,6 +132,12 @@ abstract class Extension {
 
   bool get isFailed => _initState == InitState.failed;
 
+  @protected
+  void resetInitialization() {
+    _initState = InitState.idle;
+    _initCompleter = null;
+  }
+
   Future<void> initialize() async {
     if (_initCompleter != null) return _initCompleter!.future;
 

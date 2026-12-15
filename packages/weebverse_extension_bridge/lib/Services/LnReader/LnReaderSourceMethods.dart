@@ -77,14 +77,31 @@ class LnReaderSourceMethods extends SourceMethods {
   JsCheerio? _cheerio;
   Completer<void>? _initCompleter;
   Future<void> _jsQueue = Future.value();
+  int _inFlight = 0;
+  bool _pendingDispose = false;
+  bool _disposed = false;
 
   Future<T> _enqueue<T>(Future<T> Function() action) {
+    if (_disposed || _pendingDispose) {
+      return Future<T>.error(
+        StateError('LnReaderSourceMethods for ${source.name} is disposed'),
+      );
+    }
     final completer = Completer<T>();
     _jsQueue = _jsQueue.then((_) async {
+      _inFlight++;
       try {
+        if (_disposed) {
+          throw StateError('LnReaderSourceMethods for ${source.name} is disposed');
+        }
         completer.complete(await action());
       } catch (e, s) {
         completer.completeError(e, s);
+      } finally {
+        _inFlight--;
+        if (_pendingDispose && _inFlight <= 0 && !_disposed) {
+          _disposeNow();
+        }
       }
     });
     return completer.future;
@@ -119,20 +136,21 @@ class LnReaderSourceMethods extends SourceMethods {
     }
 
     final runtime = QuickJsRuntime2(stackSize: 1024 * 1024 * 4);
-    runtime.enableHandlePromises();
+    try {
+      runtime.enableHandlePromises();
 
-    runtime.evaluate('''
+      runtime.evaluate('''
 module={},exports=Function("return this")(),Object.defineProperties(module,{namespace:{set:function(a){exports=a}},exports:{set:function(a){for(var b in a)a.hasOwnProperty(b)&&(exports[b]=a[b])},get:function(){return exports}}});
 ''');
 
-    JsPolyfills(runtime).init();
-    JsHttpClient(runtime, baseUrl: source.baseUrl).init();
-    JsLibs(runtime).init();
-    JsHtmlParser(runtime).init();
-    _cheerio = JsCheerio(runtime)..init();
-    JsStorage(runtime, sourceId: source.id ?? source.name ?? 'lnreader').init();
+      JsPolyfills(runtime).init();
+      JsHttpClient(runtime, baseUrl: source.baseUrl).init();
+      JsLibs(runtime).init();
+      JsHtmlParser(runtime).init();
+      _cheerio = JsCheerio(runtime)..init();
+      JsStorage(runtime, sourceId: source.id ?? source.name ?? 'lnreader').init();
 
-    runtime.evaluate('''
+      runtime.evaluate('''
 const require = (package) => {
   switch (package) {
     case "htmlparser2":
@@ -226,7 +244,7 @@ const require = (package) => {
 };
 ''');
 
-    final evalRes = runtime.evaluate('''
+      final evalRes = runtime.evaluate('''
 $code
 var pluginInstance = module.exports.default || module.exports || exports.default || exports;
 if (typeof pluginInstance === 'function') {
@@ -237,13 +255,23 @@ if (typeof pluginInstance === 'function') {
 globalThis.extension = pluginInstance;
 var extension = pluginInstance;
 ''');
-    if (evalRes.isError) {
-      throw Exception(
-        'Failed to initialize LNReader plugin ${source.name}: ${evalRes.stringResult}',
-      );
-    }
+      if (evalRes.isError) {
+        throw Exception(
+          'Failed to initialize LNReader plugin ${source.name}: ${evalRes.stringResult}',
+        );
+      }
 
-    _runtime = runtime;
+      _runtime = runtime;
+    } catch (_) {
+      try {
+        _cheerio?.dispose();
+      } catch (_) {}
+      _cheerio = null;
+      try {
+        runtime.dispose();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   // --- raw plugin calls -----------------------------------------------------
@@ -579,11 +607,16 @@ var extension = pluginInstance;
     final key = pref.key;
     if (key == null) return false;
     try {
-      await _ensureInit();
-      _runtime!.evaluate(
-        'storage.set(${jsonEncode(key)}, ${jsonEncode(value)})',
-      );
-      return true;
+      return await _enqueue(() async {
+        await _ensureInit();
+        final res = _runtime!.evaluate(
+          'storage.set(${jsonEncode(key)}, ${jsonEncode(value)})',
+        );
+        if (res.isError) {
+          throw Exception(res.stringResult);
+        }
+        return true;
+      });
     } catch (e) {
       Logger.log('LNReader setPreference failed: $e');
       return false;
@@ -596,6 +629,17 @@ var extension = pluginInstance;
     if (key != null && _cache[key] == this) {
       _cache.remove(key);
     }
+    if (_inFlight > 0) {
+      _pendingDispose = true;
+      return;
+    }
+    _disposeNow();
+  }
+
+  void _disposeNow() {
+    if (_disposed) return;
+    _disposed = true;
+    _pendingDispose = false;
     try {
       _cheerio?.dispose();
     } catch (_) {}

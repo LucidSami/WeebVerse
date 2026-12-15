@@ -352,7 +352,11 @@ var extention = new DefaultExtension();
       final promised = await runtime.handlePromise(evaluated);
       _throwIfError(promised, call);
 
-      return jsonDecode(promised.stringResult) as T;
+      final raw = promised.stringResult.trim();
+      if (raw.isEmpty || raw == 'undefined' || raw == 'null') {
+        return null as T;
+      }
+      return jsonDecode(raw) as T;
     });
   }
 

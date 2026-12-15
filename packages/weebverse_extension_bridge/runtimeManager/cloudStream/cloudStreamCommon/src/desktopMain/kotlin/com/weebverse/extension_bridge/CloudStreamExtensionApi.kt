@@ -22,6 +22,11 @@ actual object PlatformInit {
 
     actual fun initializeDesktop(basePath: String) {
         val root = File(basePath).also(File::mkdirs)
+        if (java.net.CookieHandler.getDefault() == null) {
+            java.net.CookieHandler.setDefault(
+                java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)
+            )
+        }
         CommonDesktopApi.init(root.absolutePath)
 
         if (GlobalContext.getOrNull() != null) {

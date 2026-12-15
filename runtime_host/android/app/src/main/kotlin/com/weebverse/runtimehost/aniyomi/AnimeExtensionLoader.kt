@@ -132,8 +132,12 @@ internal object AnimeExtensionLoader {
             return AnimeLoadResult.Error
         }
 
-        // Validate lib version
-        val libVersion = versionName.substringBeforeLast('.').toDoubleOrNull()
+        // Validate lib version (matches ExtensionLoader's Regex("^(\\d+)") check for e.g. "14.1.2.3")
+        val libVersion = Regex("""^(\d+)""")
+            .find(versionName.trim())
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toDoubleOrNull()
         if (libVersion == null || libVersion < LIB_VERSION_MIN || libVersion > LIB_VERSION_MAX) {
 
             return AnimeLoadResult.Error

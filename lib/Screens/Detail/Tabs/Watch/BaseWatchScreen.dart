@@ -104,10 +104,12 @@ abstract class BaseWatchScreen<T extends StatefulWidget> extends State<T> {
               onSourceChange: onSourceChange,
               mediaData: mediaData,
               sourceList: viewModel.sourceList.value,
-              reload: () => viewModel.clearResponseCache(
-                viewModel.source.value!,
-                mediaData,
-              ),
+              reload: () {
+                final active = viewModel.source.value;
+                if (active != null) {
+                  viewModel.clearResponseCache(active, mediaData);
+                }
+              },
               onProviderChange: (managerId) {
                 final itemType = BaseParser.itemTypeForMedia(mediaData);
                 viewModel.switchManager(itemType, managerId, mediaData);

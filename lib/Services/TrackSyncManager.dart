@@ -13,6 +13,7 @@ import '../Functions/Function.dart';
 import '../Functions/string_extensions.dart';
 import '../Preferences/PrefManager.dart';
 import '../Screens/MediaList/MediaListViewModel.dart';
+import '../Theme/LanguageSwitcher.dart';
 import 'ApiCacheManager.dart';
 
 class TrackSyncManager {
@@ -28,7 +29,7 @@ class TrackSyncManager {
   final Map<String, int> _anilistToMalIdMap = {};
   final Map<String, int> _recentProgressMap = {};
   final Map<String, Media> _userMediaCache = {};
-  final Map<String, Future<void>> _inFlightProgressSyncs = {};
+  final Map<String, Future<bool>> _inFlightProgressSyncs = {};
   final Map<String, ({int progress, DateTime timestamp})> _recentCompletedSyncs = {};
   bool _idMapsLoaded = false;
 
@@ -163,13 +164,120 @@ class TrackSyncManager {
   }
 
   void _invalidateMediaCaches(Media media) {
+    final isAnime = _isMediaAnime(media);
+    final malId = media.idMAL ?? (media.mal ? media.id : _anilistToMalIdMap[_typedKey(media.id, isAnime)]);
+    final anilistId = media.idAnilist ?? (!media.mal ? media.id : _malToAnilistIdMap[_typedKey(media.id, isAnime)]);
+
     ApiCacheManager.instance.invalidate('anilist_home_page');
     ApiCacheManager.instance.invalidatePrefix('anilist_user_');
+    ApiCacheManager.instance.invalidatePrefix('anilist_anime_page_');
+    ApiCacheManager.instance.invalidatePrefix('anilist_manga_page_');
     ApiCacheManager.instance.invalidate('mal_home_page');
     ApiCacheManager.instance.invalidate('mal_user_anime_list');
     ApiCacheManager.instance.invalidate('mal_user_manga_list');
     ApiCacheManager.instance.invalidate('mal_animelist');
     ApiCacheManager.instance.invalidate('mal_mangalist');
+    ApiCacheManager.instance.invalidatePrefix('myanimelist_user_medialist_');
+    ApiCacheManager.instance.invalidatePrefix('anilist_user_medialist_');
+    ApiCacheManager.instance.invalidatePrefix('mal_anime_page_');
+    ApiCacheManager.instance.invalidatePrefix('mal_manga_page');
+
+    ApiCacheManager.instance.invalidate('anilist_details_${media.id}');
+    if (anilistId != null && anilistId > 0) {
+      ApiCacheManager.instance.invalidate('anilist_details_$anilistId');
+    }
+    if (malId != null && malId > 0) {
+      ApiCacheManager.instance.invalidate(
+        'mal_details_${isAnime ? 'anime' : 'manga'}_$malId',
+      );
+    }
+  }
+
+  String _computeExpectedProgressStatus(
+    Media media,
+    int progress,
+    int? oldProgress,
+    String? oldStatus,
+    bool isAnime,
+  ) {
+    final total = isAnime ? media.anime?.totalEpisodes : media.manga?.totalChapters;
+    if (total != null && total > 0 && progress >= total) {
+      return 'COMPLETED';
+    }
+    final upper = oldStatus?.toUpperCase();
+    final isRewatch = upper == 'REPEATING' ||
+        upper == 'REWATCHING' ||
+        upper == 'REREADING' ||
+        (upper == 'COMPLETED' && oldProgress != null && progress < oldProgress);
+    if (isRewatch) return 'REPEATING';
+    return 'CURRENT';
+  }
+
+  void _recordResolvedIdsProgress(Media media, int progress, bool isAnime) {
+    _recentProgressMap[_typedKey(media.id, isAnime)] = progress;
+    if (media.idMAL != null && media.idMAL! > 0) {
+      _recentProgressMap[_typedKey(media.idMAL!, isAnime)] = progress;
+    }
+    if (media.idAnilist != null && media.idAnilist! > 0) {
+      _recentProgressMap[_typedKey(media.idAnilist!, isAnime)] = progress;
+    }
+  }
+
+  List<MediaListViewModel> _findActiveMediaListViewModels() {
+    final tags = <String>{
+      '${getString.anilist}_anime',
+      '${getString.anilist}_manga',
+      '${getString.mal}_anime',
+      '${getString.mal}_manga',
+      'AniList_anime',
+      'AniList_manga',
+      'MyAnimeList_anime',
+      'MyAnimeList_manga',
+    };
+    final result = <MediaListViewModel>[];
+    final seen = <MediaListViewModel>{};
+    if (Get.isRegistered<MediaListViewModel>()) {
+      final vm = Get.find<MediaListViewModel>();
+      if (seen.add(vm)) result.add(vm);
+    }
+    for (final tag in tags) {
+      if (Get.isRegistered<MediaListViewModel>(tag: tag)) {
+        final vm = Get.find<MediaListViewModel>(tag: tag);
+        if (seen.add(vm)) result.add(vm);
+      }
+    }
+    return result;
+  }
+
+  String? _matchingBucketKey(Iterable<String> keys, String normStatus) {
+    bool isAll(String k) => k.toLowerCase() == 'all';
+    for (final k in keys) {
+      if (isAll(k)) continue;
+      final kl = k.toLowerCase();
+      if (normStatus == 'completed' && kl == 'completed') return k;
+      if ((normStatus == 'current' || normStatus == 'watching') &&
+          (kl == 'watching' || kl == 'current')) {
+        return k;
+      }
+      if ((normStatus == 'current' || normStatus == 'reading') &&
+          (kl == 'reading' || kl == 'current')) {
+        return k;
+      }
+      if ((normStatus == 'repeating' || normStatus == 'rewatching' || normStatus == 'rereading') &&
+          (kl == 'repeating' || kl == 'rewatching' || kl == 'rereading' || kl == 'watching' || kl == 'reading')) {
+        return k;
+      }
+      if ((normStatus == 'planning' || normStatus == 'plan_to_watch' || normStatus == 'plan_to_read') &&
+          (kl.contains('plan'))) {
+        return k;
+      }
+      if ((normStatus == 'paused' || normStatus == 'on_hold' || normStatus == 'onhold') &&
+          (kl == 'paused' || kl.contains('hold'))) {
+        return k;
+      }
+      if (normStatus == 'dropped' && kl == 'dropped') return k;
+    }
+    return null;
   }
 
   bool _isMediaAnime(Media media) {
@@ -223,54 +331,73 @@ class TrackSyncManager {
           cameFromHome: true,
         );
 
-        void updateAnilistList(Rx<List<Media>?> rxList, {
-          required bool shouldContain,
-          bool moveToTop = false,
-        }) {
-          final list = rxList.value ?? [];
-          final updated = List<Media>.from(list);
-          final existingIdx = updated.indexWhere((m) => _matchesMedia(m, media));
+          void updateAnilistList(Rx<List<Media>?> rxList, {
+            required bool shouldContain,
+            bool moveToTop = false,
+            bool insertIfMissing = true,
+          }) {
+            final list = rxList.value ?? [];
+            final updated = List<Media>.from(list);
+            final existingIdx = updated.indexWhere((m) => _matchesMedia(m, media));
 
-          if (shouldContain) {
-            if (existingIdx >= 0) {
-              final existing = updated[existingIdx]
-                ..userProgress = progress
-                ..userStatus = status ?? updated[existingIdx].userStatus
-                ..userScore = score ?? updated[existingIdx].userScore;
-              if (moveToTop && existingIdx > 0) {
-                updated.removeAt(existingIdx);
-                updated.insert(0, existing);
+            if (shouldContain) {
+              if (existingIdx >= 0) {
+                final existing = updated[existingIdx]
+                  ..userProgress = progress
+                  ..userStatus = status ?? updated[existingIdx].userStatus
+                  ..userScore = score ?? updated[existingIdx].userScore;
+                if (media.idMAL != null && media.idMAL! > 0) {
+                  existing.idMAL ??= media.idMAL;
+                }
+                if (media.idAnilist != null && media.idAnilist! > 0) {
+                  existing.idAnilist ??= media.idAnilist;
+                }
+                // Deduplicate any extra card added before cross-provider ID resolution
+                for (int i = updated.length - 1; i >= 0; i--) {
+                  if (i != existingIdx && _matchesMedia(updated[i], media)) {
+                    updated.removeAt(i);
+                  }
+                }
+                final currentIdx = updated.indexOf(existing);
+                if (moveToTop && currentIdx > 0) {
+                  updated.removeAt(currentIdx);
+                  updated.insert(0, existing);
+                }
+              } else if (insertIfMissing) {
+                updated.insert(0, createAnilistCard());
               }
             } else {
-              updated.insert(0, createAnilistCard());
+              updated.removeWhere((m) => _matchesMedia(m, media));
+            }
+
+            rxList.value = updated;
+            rxList.refresh();
+          }
+
+          final normStatus = status?.toUpperCase() ?? 'CURRENT';
+          final isContinue = normStatus == 'CURRENT' || normStatus == 'REPEATING' || normStatus == 'WATCHING' || normStatus == 'READING';
+          final isPlanned = normStatus == 'PLANNING' || normStatus == 'PLAN TO WATCH' || normStatus == 'PLAN TO READ';
+
+          if (isAnime) {
+            updateAnilistList(anilistHome.animeContinue, shouldContain: isContinue, moveToTop: true);
+            updateAnilistList(anilistHome.animePlanned, shouldContain: isPlanned, moveToTop: true);
+            if (media.isFav == true) {
+              updateAnilistList(anilistHome.animeFav, shouldContain: true);
             }
           } else {
-            if (existingIdx >= 0) {
-              updated.removeAt(existingIdx);
+            updateAnilistList(anilistHome.mangaContinue, shouldContain: isContinue, moveToTop: true);
+            updateAnilistList(anilistHome.mangaPlanned, shouldContain: isPlanned, moveToTop: true);
+            if (media.isFav == true) {
+              updateAnilistList(anilistHome.mangaFav, shouldContain: true);
             }
           }
-
-          rxList.value = updated;
-          rxList.refresh();
-        }
-
-        final normStatus = status?.toUpperCase() ?? 'CURRENT';
-        final isContinue = normStatus == 'CURRENT' || normStatus == 'REPEATING' || normStatus == 'WATCHING' || normStatus == 'READING';
-        final isPlanned = normStatus == 'PLANNING' || normStatus == 'PLAN TO WATCH' || normStatus == 'PLAN TO READ';
-
-        if (isAnime) {
-          updateAnilistList(anilistHome.animeContinue, shouldContain: isContinue, moveToTop: true);
-          updateAnilistList(anilistHome.animePlanned, shouldContain: isPlanned, moveToTop: true);
-          if (media.isFav == true) {
-            updateAnilistList(anilistHome.animeFav, shouldContain: true);
+          if (anilistHome.recommendation.value != null) {
+            updateAnilistList(
+              anilistHome.recommendation,
+              shouldContain: true,
+              insertIfMissing: false,
+            );
           }
-        } else {
-          updateAnilistList(anilistHome.mangaContinue, shouldContain: isContinue, moveToTop: true);
-          updateAnilistList(anilistHome.mangaPlanned, shouldContain: isPlanned, moveToTop: true);
-          if (media.isFav == true) {
-            updateAnilistList(anilistHome.mangaFav, shouldContain: true);
-          }
-        }
       }
     } catch (e) {
       debugPrint("Optimistic update error for AniList home: $e");
@@ -320,17 +447,27 @@ class TrackSyncManager {
                 ..userProgress = progress
                 ..userStatus = status ?? updated[existingIdx].userStatus
                 ..userScore = score ?? updated[existingIdx].userScore;
-              if (moveToTop && existingIdx > 0) {
-                updated.removeAt(existingIdx);
+              if (media.idMAL != null && media.idMAL! > 0) {
+                existing.idMAL ??= media.idMAL;
+              }
+              if (media.idAnilist != null && media.idAnilist! > 0) {
+                existing.idAnilist ??= media.idAnilist;
+              }
+              for (int i = updated.length - 1; i >= 0; i--) {
+                if (i != existingIdx && _matchesMedia(updated[i], media)) {
+                  updated.removeAt(i);
+                }
+              }
+              final currentIdx = updated.indexOf(existing);
+              if (moveToTop && currentIdx > 0) {
+                updated.removeAt(currentIdx);
                 updated.insert(0, existing);
               }
             } else {
               updated.insert(0, createMalCard());
             }
           } else {
-            if (existingIdx >= 0) {
-              updated.removeAt(existingIdx);
-            }
+            updated.removeWhere((m) => _matchesMedia(m, media));
           }
 
           rxList.value = updated;
@@ -338,7 +475,12 @@ class TrackSyncManager {
         }
 
         final normMalStatus = (status ?? '').toLowerCase().replaceAll(' ', '_');
-        final isContinueMal = normMalStatus == 'watching' || normMalStatus == 'reading' || normMalStatus == 'current';
+        final isContinueMal = normMalStatus == 'watching' ||
+            normMalStatus == 'reading' ||
+            normMalStatus == 'current' ||
+            normMalStatus == 'repeating' ||
+            normMalStatus == 'rewatching' ||
+            normMalStatus == 'rereading';
         final isPlannedMal = normMalStatus == 'plan_to_watch' || normMalStatus == 'plan_to_read' || normMalStatus == 'planning';
         final isOnHoldMal = normMalStatus == 'on_hold' || normMalStatus == 'onhold' || normMalStatus == 'paused';
         final isDroppedMal = normMalStatus == 'dropped';
@@ -359,29 +501,49 @@ class TrackSyncManager {
       debugPrint("Optimistic update error for MAL home: $e");
     }
 
-    // 4. Optimistically update MediaListViewModel if active
+    // 4. Optimistically update active MediaListViewModels (tagged per service & type)
     try {
-      if (Get.isRegistered<MediaListViewModel>()) {
-        final vm = Get.find<MediaListViewModel>();
-        if (vm.mediaList.value != null) {
-          final currentMap = vm.mediaList.value!;
-          bool changed = false;
-          for (final key in currentMap.keys) {
-            final list = currentMap[key];
-            if (list != null) {
-              for (final m in list) {
-                if (_matchesMedia(m, media)) {
-                  m.userProgress = progress;
-                  if (status != null) m.userStatus = status;
-                  if (score != null) m.userScore = score;
-                  changed = true;
-                }
+      final normStatus = (status ?? 'CURRENT').toLowerCase().replaceAll(' ', '_');
+      for (final vm in _findActiveMediaListViewModels()) {
+        final currentMap = vm.mediaList.value;
+        if (currentMap == null) continue;
+        final updatedMap = <String, List<Media>>{};
+        Media? matchedClone;
+        bool changed = false;
+        final targetKey = _matchingBucketKey(currentMap.keys, normStatus);
+
+        for (final entry in currentMap.entries) {
+          final key = entry.key;
+          final list = List<Media>.from(entry.value);
+          final isAllBucket = key.toLowerCase() == 'all';
+          for (int i = list.length - 1; i >= 0; i--) {
+            final m = list[i];
+            if (_matchesMedia(m, media)) {
+              m.userProgress = progress;
+              if (status != null) m.userStatus = status;
+              if (score != null) m.userScore = score;
+              matchedClone ??= m;
+              changed = true;
+              if (!isAllBucket && targetKey != null && key != targetKey) {
+                list.removeAt(i);
               }
             }
           }
-          if (changed) {
-            vm.mediaList.refresh();
+          updatedMap[key] = list;
+        }
+
+        if (targetKey != null && matchedClone != null) {
+          final targetList = updatedMap[targetKey] ?? <Media>[];
+          if (!targetList.any((m) => _matchesMedia(m, media))) {
+            targetList.insert(0, matchedClone);
+            updatedMap[targetKey] = targetList;
+            changed = true;
           }
+        }
+
+        if (changed) {
+          vm.mediaList.value = updatedMap;
+          vm.mediaList.refresh();
         }
       }
     } catch (e) {
@@ -442,12 +604,20 @@ class TrackSyncManager {
     } catch (_) {}
 
     try {
-      if (Get.isRegistered<MediaListViewModel>()) {
-        final vm = Get.find<MediaListViewModel>();
-        if (vm.mediaList.value != null) {
-          for (final key in vm.mediaList.value!.keys) {
-            vm.mediaList.value![key]?.removeWhere((m) => _matchesMedia(m, media));
-          }
+      for (final vm in _findActiveMediaListViewModels()) {
+        final currentMap = vm.mediaList.value;
+        if (currentMap == null) continue;
+        final updatedMap = <String, List<Media>>{};
+        bool changed = false;
+        for (final entry in currentMap.entries) {
+          final updated = List<Media>.from(entry.value);
+          final before = updated.length;
+          updated.removeWhere((m) => _matchesMedia(m, media));
+          if (updated.length != before) changed = true;
+          updatedMap[entry.key] = updated;
+        }
+        if (changed) {
+          vm.mediaList.value = updatedMap;
           vm.mediaList.refresh();
         }
       }
@@ -466,11 +636,11 @@ class TrackSyncManager {
   /// 1. MAL logged in, AniList isn't -> only MAL tracks, AniList ignored silently without errors
   /// 2. AniList logged in, MAL isn't -> AniList tracks, MAL ignored silently without errors
   /// 3. Both logged in -> Track BOTH AniList and MAL simultaneously
-  Future<void> syncProgress({
+  Future<bool> syncProgress({
     required Media media,
     required String episodeOrChapterNumber,
   }) async {
-    if (media.simkl) return;
+    if (media.simkl) return true;
     _ensureIdMapsLoaded();
     final isAnime = _isMediaAnime(media);
     if (media.idMAL != null && media.idAnilist != null) {
@@ -489,7 +659,7 @@ class TrackSyncManager {
 
     if (!saveProgress) {
       debugPrint("TrackSyncManager: Progress saving disabled for ${media.name}");
-      return;
+      return true;
     }
 
     final progress = episodeOrChapterNumber.toDouble().toInt();
@@ -505,27 +675,25 @@ class TrackSyncManager {
     if (recent != null &&
         recent.progress == progress &&
         DateTime.now().difference(recent.timestamp) < _progressDedupWindow) {
-      return;
+      return true;
     }
 
-    bool allSucceeded = false;
-    final syncFuture = () async {
-      allSucceeded = await _performSyncProgress(
-        media: media,
-        episodeOrChapterNumber: episodeOrChapterNumber,
-        progress: progress,
-        isAnime: isAnime,
-      );
-    }();
+    final syncFuture = _performSyncProgress(
+      media: media,
+      episodeOrChapterNumber: episodeOrChapterNumber,
+      progress: progress,
+      isAnime: isAnime,
+    );
     _inFlightProgressSyncs[dedupKey] = syncFuture;
     try {
-      await syncFuture;
+      final allSucceeded = await syncFuture;
       if (allSucceeded) {
         _recentCompletedSyncs[mediaTypedKey] = (
           progress: progress,
           timestamp: DateTime.now(),
         );
       }
+      return allSucceeded;
     } finally {
       _inFlightProgressSyncs.remove(dedupKey);
     }
@@ -582,21 +750,24 @@ class TrackSyncManager {
     final oldProgress = media.userProgress;
     final oldStatus = media.userStatus;
     final oldRepeat = media.userRepeat;
+    final expectedStatus = _computeExpectedProgressStatus(
+      media,
+      progress,
+      oldProgress,
+      oldStatus,
+      isAnime,
+    );
 
     media.userProgress = progress;
-    _recentProgressMap[_typedKey(media.id, isAnime)] = progress;
-    if (media.idMAL != null) {
-      _recentProgressMap[_typedKey(media.idMAL!, isAnime)] = progress;
-    }
-    if (media.idAnilist != null) {
-      _recentProgressMap[_typedKey(media.idAnilist!, isAnime)] = progress;
-    }
+    media.userStatus = expectedStatus;
+    _recordResolvedIdsProgress(media, progress, isAnime);
+    recordUserMedia(media);
 
     // Instantly update live cards in memory and invalidate home/list cache (0ms)
     _updateLiveCardProgress(
       media,
       progress,
-      status: oldStatus ?? 'CURRENT',
+      status: expectedStatus,
     );
 
     if (!anilistLoggedIn && !malLoggedIn) {
@@ -661,6 +832,16 @@ class TrackSyncManager {
           media.userListId = anilistResultMedia!.userListId;
         }
       }
+      final confirmedProgress = media.userProgress ?? progress;
+      final confirmedStatus = media.userStatus ?? expectedStatus;
+      _recordResolvedIdsProgress(media, confirmedProgress, isAnime);
+      recordUserMedia(media);
+      // Reconciliation pass: cross-provider IDs and final status transitions are now resolved.
+      _updateLiveCardProgress(
+        media,
+        confirmedProgress,
+        status: confirmedStatus,
+      );
       return results.every((ok) => ok);
     } catch (e) {
       debugPrint("TrackSyncManager sync error: $e");

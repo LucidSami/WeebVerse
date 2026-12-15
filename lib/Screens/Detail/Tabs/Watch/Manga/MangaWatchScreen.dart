@@ -34,7 +34,7 @@ class MangaWatchScreenState extends BaseWatchScreen<MangaWatchScreen> {
   @override
   void initState() {
     super.initState();
-    _viewModel = Get.put(MangaParser(), tag: widget.mediaData.id.toString());
+    _viewModel = Get.put(MangaParser(), tag: 'manga_${widget.mediaData.id}');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _viewModel.init(widget.mediaData);
     });

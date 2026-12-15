@@ -350,14 +350,18 @@ class MangayomiSourceMethods implements SourceMethods {
 
   @override
   Future<List<dynamic>> getFilterList() async {
+    dynamic service;
     try {
-      final service = getExtensionService(source);
+      service = getExtensionService(source);
       final filterList = service.getFilterList();
-      releaseExtensionService(source, service);
       return filterList.filters.map((f) => _mapMangayomiFilter(f)).toList();
     } catch (e) {
       Logger.log('MangayomiSourceMethods getFilterList error: $e');
       return [];
+    } finally {
+      if (service != null) {
+        releaseExtensionService(source, service);
+      }
     }
   }
 

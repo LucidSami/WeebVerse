@@ -75,10 +75,7 @@ actual class CloudflareInterceptor actual constructor(
 
             chain.proceed(request)
         } catch (e: Exception) {
-            // Because OkHttp's enqueue only h logger.debug { "FlareSolverr response is an image html template, not falling back" }
-            //                    }andles IOExceptions, wrap the exception so that
-            // we don't crash the entire app
-            throw IOException(e)
+            throw IOException("CLOUDFLARE_CHALLENGE: ${originalRequest.url}", e)
         }
     }
 

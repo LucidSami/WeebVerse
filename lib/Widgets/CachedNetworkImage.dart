@@ -31,6 +31,13 @@ Widget cachedNetworkImage({
   final int? memHeight = (height != null && height.isFinite && height > 0)
       ? (height * 2).toInt()
       : null;
+  int? effectiveMemWidth = memWidth;
+  if (effectiveMemWidth == null && memHeight == null) {
+    final ctx = Get.context;
+    effectiveMemWidth = ctx != null
+        ? (MediaQuery.sizeOf(ctx).width * 2).toInt().clamp(320, 1440)
+        : 1080;
+  }
 
   return CachedNetworkImage(
     imageUrl: imageUrl.trim(),
@@ -42,7 +49,7 @@ Widget cachedNetworkImage({
     fit: fit ?? BoxFit.cover,
     width: width,
     height: height,
-    memCacheWidth: memWidth,
+    memCacheWidth: effectiveMemWidth,
     memCacheHeight: memHeight,
     filterQuality: FilterQuality.medium,
     fadeInDuration: const Duration(milliseconds: 150),

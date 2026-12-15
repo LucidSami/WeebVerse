@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.syncproviders.SyncIdName
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.collections.get
 
 
@@ -69,10 +70,30 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         return canDir != null && canPlugin != null && canPlugin.startsWith(canDir)
     }
 
+    private val directorySnapshots = ConcurrentHashMap<String, String>()
+
+    private fun computeDirSnapshot(dirPath: String): String {
+        val dir = File(dirPath)
+        if (!dir.exists() || !dir.isDirectory) return ""
+        return dir.listFiles()
+            ?.filter { it.isFile && (it.extension == "cs3" || it.extension == "jar") }
+            ?.sortedBy { it.name }
+            ?.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
+            ?: ""
+    }
+
     private fun getInstalledExtensionsForDir(path: String?, itemType: Int): String {
         val dirPath = path ?: return "[]"
-        ExtensionLoader.unloadExtensionsInDirectory(dirPath)
-        ExtensionLoader.loadExtensions(dirPath)
+        val snapshot = computeDirSnapshot(dirPath)
+        val hasExisting = synchronized(allProviders) {
+            allProviders.any { matchesDirectory(it.sourcePlugin, dirPath) }
+        }
+        val prevSnapshot = directorySnapshots[dirPath]
+        if (snapshot != prevSnapshot || (snapshot.isNotEmpty() && !hasExisting)) {
+            ExtensionLoader.unloadExtensionsInDirectory(dirPath)
+            ExtensionLoader.loadExtensions(dirPath)
+            directorySnapshots[dirPath] = snapshot
+        }
         val filteredProviders = synchronized(allProviders) {
             allProviders.filter { matchesDirectory(it.sourcePlugin, dirPath) }
         }

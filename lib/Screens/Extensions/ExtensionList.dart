@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:weebverse/Preferences/PrefManager.dart';
@@ -41,6 +42,7 @@ class _ExtensionListState extends State<ExtensionList> {
   String get _search => widget.searchQuery.trim().toLowerCase();
 
   final Set<String> _busySourceIds = {};
+  final Set<StreamSubscription<double>> _activeSubs = {};
 
   Extension _getSourceManager(Source source) {
     if (source.managerId != null && source.managerId!.isNotEmpty) {
@@ -56,18 +58,22 @@ class _ExtensionListState extends State<ExtensionList> {
 
     final repo = _getSourceManager(source);
     final stream = repo.installSource(source);
-    stream.listen(
+    late final StreamSubscription<double> sub;
+    sub = stream.listen(
       (_) {},
       onError: (err) {
+        _activeSubs.remove(sub);
         snackString("Failed to install ${source.name ?? 'source'}: $err");
         if (mounted) setState(() => _busySourceIds.remove(source.id));
       },
       onDone: () {
+        _activeSubs.remove(sub);
         snackString("Installed ${source.name ?? 'source'}");
         if (mounted) setState(() => _busySourceIds.remove(source.id));
       },
       cancelOnError: true,
     );
+    _activeSubs.add(sub);
   }
 
   void _updateSource(Source source) {
@@ -76,18 +82,22 @@ class _ExtensionListState extends State<ExtensionList> {
 
     final repo = _getSourceManager(source);
     final stream = repo.updateSource(source);
-    stream.listen(
+    late final StreamSubscription<double> sub;
+    sub = stream.listen(
       (_) {},
       onError: (err) {
+        _activeSubs.remove(sub);
         snackString("Failed to update ${source.name ?? 'source'}: $err");
         if (mounted) setState(() => _busySourceIds.remove(source.id));
       },
       onDone: () {
+        _activeSubs.remove(sub);
         snackString("Updated ${source.name ?? 'source'}");
         if (mounted) setState(() => _busySourceIds.remove(source.id));
       },
       cancelOnError: true,
     );
+    _activeSubs.add(sub);
   }
 
   Future<void> _uninstallSource(Source source) async {
@@ -109,6 +119,10 @@ class _ExtensionListState extends State<ExtensionList> {
 
   @override
   void dispose() {
+    for (final sub in _activeSubs.toList()) {
+      unawaited(sub.cancel());
+    }
+    _activeSubs.clear();
     controller.dispose();
     super.dispose();
   }
@@ -567,28 +581,32 @@ class _ExtensionListState extends State<ExtensionList> {
           icon: const Icon(Icons.settings_rounded, size: 20),
           tooltip: 'Settings',
           onPressed: () async {
-            final methods = source.methods;
-            if (methods is CloudStreamSourceMethods) {
-              final opened = await methods.openNativeSettings();
-              if (!opened) {
-                snackString("Source doesn't have any settings");
+            try {
+              final methods = source.methods;
+              if (methods is CloudStreamSourceMethods) {
+                final opened = await methods.openNativeSettings();
+                if (!opened) {
+                  snackString("Source doesn't have any settings");
+                }
+                return;
               }
-              return;
+
+              final preference = await methods.getPreference();
+
+              if (preference.isEmpty) {
+                snackString("Source doesn't have any settings");
+                return;
+              }
+
+              if (!mounted) return;
+
+              navigateToPage(
+                context,
+                SourcePreferenceScreen(source: source, preference: preference),
+              );
+            } catch (e) {
+              snackString("Failed to load settings: $e");
             }
-
-            final preference = await methods.getPreference();
-
-            if (preference.isEmpty) {
-              snackString("Source doesn't have any settings");
-              return;
-            }
-
-            if (!mounted) return;
-
-            navigateToPage(
-              context,
-              SourcePreferenceScreen(source: source, preference: preference),
-            );
           },
         ),
         Padding(

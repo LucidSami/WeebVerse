@@ -280,19 +280,20 @@ class MediaPlayerState extends State<MediaPlayer>
   }
 
   bool _progressUpdated = false;
+  bool _progressSyncInFlight = false;
 
   void updateProgress({bool force = false}) {
     // Never fire a second remote sync for an episode already synced in this player session.
     // `force: true` only bypasses the >80% duration check when `_progressUpdated` is still false.
-    if (_progressUpdated) return;
+    if (_progressUpdated || _progressSyncInFlight) return;
     var current = videoPlayerController.currentTime.value.inSeconds;
     var total = videoPlayerController.maxTime.value.inSeconds;
     if (total <= 0 && !force) return;
     var episodeEnd = total > 0 && (current / total) > 0.8;
     if (!episodeEnd && !force) return;
 
-    _progressUpdated = true;
     if (widget.media.simkl) {
+      _progressUpdated = true;
       final saveProgress =
           loadCustomData<bool>("${widget.media.id}-simkl-saveProgress") ??
           loadCustomData<bool>("${widget.media.id}-saveProgress") ??
@@ -303,10 +304,21 @@ class MediaPlayerState extends State<MediaPlayer>
       }
       return;
     }
-    TrackSyncManager.instance.syncProgress(
-      media: widget.media,
-      episodeOrChapterNumber: widget.currentEpisode.episodeNumber,
-    );
+    _progressSyncInFlight = true;
+    TrackSyncManager.instance
+        .syncProgress(
+          media: widget.media,
+          episodeOrChapterNumber: widget.currentEpisode.episodeNumber,
+        )
+        .then((ok) {
+          if (ok) {
+            _progressUpdated = true;
+          }
+        })
+        .catchError((_) {})
+        .whenComplete(() {
+          _progressSyncInFlight = false;
+        });
   }
 
   double? episodePanelWidth;
@@ -630,12 +642,15 @@ class MediaPlayerState extends State<MediaPlayer>
   Widget _buildVideoOverlay() {
     return Positioned.fill(
       child: Obx(() {
-        return AnimatedOpacity(
-          opacity: showControls.value ? 1 : 0.0,
-          duration: const Duration(milliseconds: 300),
-          child: IgnorePointer(
-            ignoring: !showControls.value,
-            child: PlayerController(player: this),
+        return TickerMode(
+          enabled: showControls.value,
+          child: AnimatedOpacity(
+            opacity: showControls.value ? 1 : 0.0,
+            duration: const Duration(milliseconds: 300),
+            child: IgnorePointer(
+              ignoring: !showControls.value,
+              child: PlayerController(player: this),
+            ),
           ),
         );
       }),
@@ -766,36 +781,29 @@ class MediaPlayerState extends State<MediaPlayer>
         ? _backwardAnimationController.forward(from: 0)
         : _forwardAnimationController.forward(from: 0);
 
-    forwardDoubleTapTimeout?.cancel();
-    backwardsDoubleTapTimeout?.cancel();
-
     final currentPosition = videoPlayerController.currentTime.value;
 
     if (direction == SkipDirection.backward) {
+      backwardsDoubleTapTimeout?.cancel();
       videoPlayerController.seek(
         Duration(seconds: max(0, currentPosition.inSeconds - 10)),
       );
+      backwardsDoubleTapTimeout = Timer(const Duration(milliseconds: 900), () {
+        _backwardAnimationController.stop();
+        backwardDoubleTapLabel.value = 0;
+        skipBackwardsDuration.value = 0;
+      });
     } else {
+      forwardDoubleTapTimeout?.cancel();
       videoPlayerController.seek(
         Duration(seconds: currentPosition.inSeconds + 10),
       );
+      forwardDoubleTapTimeout = Timer(const Duration(milliseconds: 900), () {
+        _forwardAnimationController.stop();
+        forwardDoubleTapLabel.value = 0;
+        skipForwardDuration.value = 0;
+      });
     }
-
-    forwardDoubleTapTimeout = Timer(const Duration(milliseconds: 900), () {
-      if (currentPosition == const Duration(seconds: 0)) return;
-
-      _forwardAnimationController.stop();
-      forwardDoubleTapLabel.value = 0;
-      skipForwardDuration.value = 0;
-    });
-
-    backwardsDoubleTapTimeout = Timer(const Duration(milliseconds: 900), () {
-      if (currentPosition == const Duration(seconds: 0)) return;
-
-      _backwardAnimationController.stop();
-      backwardDoubleTapLabel.value = 0;
-      skipBackwardsDuration.value = 0;
-    });
   }
 
   Widget _buildRippleEffect({

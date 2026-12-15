@@ -22,6 +22,7 @@ import okhttp3.Request
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
 
 data class PluginData(
@@ -46,7 +47,7 @@ object PluginManager {
     
     private val httpClient: OkHttpClient by lazy { OkHttpClient() }
 
-    var plugins: MutableMap<String, BasePlugin> = mutableMapOf()
+    var plugins: MutableMap<String, BasePlugin> = ConcurrentHashMap()
 
     val urlPlugins = lazy {
         getPluginsOnline().map { it.internalName }

@@ -189,9 +189,10 @@ class AniyomiExtensionApi : ExtensionApi, ExtensionBridgeApi {
         val mediaMap: Map<String, Any?> = decode(media)
 
         val anime = SAnime.create().apply {
-            title = mediaMap["title"] as String
-            url = mediaMap["url"] as String
-            thumbnail_url = mediaMap["thumbnail_url"] as? String
+            title = (mediaMap["title"] as? String).orEmpty()
+            url = (mediaMap["url"] as? String).orEmpty()
+            thumbnail_url = (mediaMap["thumbnail_url"] as? String)
+                ?: (mediaMap["cover"] as? String)
             description = mediaMap["description"] as? String
             artist = mediaMap["artist"] as? String
             author = mediaMap["author"] as? String
@@ -202,10 +203,13 @@ class AniyomiExtensionApi : ExtensionApi, ExtensionBridgeApi {
         val data = mediaSource.getDetails(anime)
         val details = data.first
         val episodes = data.second
+        val resolvedTitle = runCatching { details.title }.getOrNull()?.takeIf { it.isNotBlank() } ?: anime.title
+        val resolvedUrl = runCatching { details.url }.getOrNull()?.takeIf { it.isNotBlank() } ?: anime.url
+        val resolvedCover = runCatching { details.thumbnail_url }.getOrNull()?.takeIf { it.isNotBlank() } ?: anime.thumbnail_url
         val result = mapOf(
-            "title" to anime.title,
-            "url" to anime.url,
-            "cover" to anime.thumbnail_url,
+            "title" to resolvedTitle,
+            "url" to resolvedUrl,
+            "cover" to resolvedCover,
             "artist" to details.artist,
             "author" to details.author,
             "description" to details.description,
@@ -228,9 +232,9 @@ class AniyomiExtensionApi : ExtensionApi, ExtensionBridgeApi {
         val epMap = decode(episode)
 
         val ep = SEpisode.create().apply {
-            name = epMap["name"] as String
-            url = epMap["url"] as String
-            episode_number = (epMap["episode_number"] as? Double)?.toFloat() ?: 0f
+            name = (epMap["name"] as? String).orEmpty()
+            url = (epMap["url"] as? String).orEmpty()
+            episode_number = ((epMap["episode_number"] as? Number) ?: (epMap["episodeNumber"] as? Number))?.toFloat() ?: 0f
             scanlator = epMap["scanlator"] as? String
         }
 
@@ -253,8 +257,8 @@ class AniyomiExtensionApi : ExtensionApi, ExtensionBridgeApi {
         val epMap: Map<String, Any?> = decode(episode)
 
         val chapter = SChapter.create().apply {
-            name = epMap["name"] as String
-            url = epMap["url"] as String
+            name = (epMap["name"] as? String).orEmpty()
+            url = (epMap["url"] as? String).orEmpty()
         }
         val source = media(sourceId, isAnime)
 

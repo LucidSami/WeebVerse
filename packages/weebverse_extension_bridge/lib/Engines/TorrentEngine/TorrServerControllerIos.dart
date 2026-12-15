@@ -103,8 +103,14 @@ class TorrServerControllerIos implements TorrServerController {
   Future<void> stop() async {
     _isRunning = false;
     _baseUrl = null;
-    _restClient?.close();
+    final restClient = _restClient;
     _restClient = null;
+    if (restClient != null) {
+      try {
+        await restClient.shutdown(timeout: const Duration(seconds: 1));
+      } catch (_) {}
+      restClient.close();
+    }
 
     try {
       await _channel.invokeMethod('stopServer');

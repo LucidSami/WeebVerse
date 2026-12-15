@@ -60,13 +60,14 @@ actual object ExtensionLoader {
                 "cs3" -> {
                     val shouldBuildJar = when {
                         !jarFile.exists() -> true
-                        file.lastModified() > jarFile.lastModified() -> true
+                        file.lastModified() != jarFile.lastModified() -> true
                         else -> false
                     }
 
                     if (shouldBuildJar) {
                         Logger.log("Building jar for ${file.name}")
 
+                        PackageTools.invalidateClassLoader(jarFile.absolutePath)
                         PackageTools.dex2jar(
                             file.absolutePath,
                             jarFile.absolutePath
@@ -76,22 +77,23 @@ actual object ExtensionLoader {
                             file.absolutePath,
                             jarFile.absolutePath
                         )
-                        PackageTools.invalidateClassLoader(jarFile.absolutePath)
+                        runCatching { jarFile.setLastModified(file.lastModified()) }
                     }
                 }
 
                 "jar" -> {
                     if (
                         !jarFile.exists() ||
-                        file.lastModified() > jarFile.lastModified()
+                        file.lastModified() != jarFile.lastModified()
                     ) {
                         Logger.log("Copying jar ${file.name}")
 
+                        PackageTools.invalidateClassLoader(jarFile.absolutePath)
                         file.copyTo(
                             target = jarFile,
                             overwrite = true
                         )
-                        PackageTools.invalidateClassLoader(jarFile.absolutePath)
+                        runCatching { jarFile.setLastModified(file.lastModified()) }
                     }
                 }
 
@@ -153,6 +155,7 @@ actual object ExtensionLoader {
     }
 
 
+    @Synchronized
     actual fun unloadExtensionsInDirectory(path: String) {
         val dir = File(path)
         val rawPrefix = dir.absolutePath.trimEnd(File.separatorChar) + File.separatorChar

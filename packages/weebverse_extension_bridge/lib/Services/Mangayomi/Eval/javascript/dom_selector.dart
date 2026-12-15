@@ -11,6 +11,17 @@ class JsDomSelector {
   JsDomSelector(this.runtime);
   final Map<int, Element?> _elements = {};
   int _elementKey = 0;
+
+  void _storeElement(int key, Element? element) {
+    _elements[key] = element;
+    if (_elements.length > 4000) {
+      final toRemove = _elements.keys.take(2000).toList(growable: false);
+      for (final k in toRemove) {
+        _elements.remove(k);
+      }
+    }
+  }
+
   void init() {
     runtime.onMessage('get_doc_element', (dynamic args) {
       final input = args[0];
@@ -23,7 +34,7 @@ class JsDomSelector {
         _ => doc.parent,
       };
       _elementKey++;
-      _elements[_elementKey] = element;
+      _storeElement(_elementKey, element);
       return _elementKey;
     });
     runtime.onMessage('get_doc_string', (dynamic args) {
@@ -58,14 +69,14 @@ class JsDomSelector {
       final input = args[0];
       final selector = args[1];
       _elementKey++;
-      _elements[_elementKey] = parse(input).selectFirst(selector);
+      _storeElement(_elementKey, parse(input).selectFirst(selector));
       return _elementKey;
     });
     runtime.onMessage('ele_selectFirst', (dynamic args) {
       final selector = args[0];
       final key = args[1];
       _elementKey++;
-      _elements[_elementKey] = _elements[key]?.selectFirst(selector);
+      _storeElement(_elementKey, _elements[key]?.selectFirst(selector));
       return _elementKey;
     });
     runtime.onMessage('ele_element_sibling', (dynamic args) {
@@ -77,7 +88,7 @@ class JsDomSelector {
         _ => ele?.previousElementSibling,
       };
       _elementKey++;
-      _elements[_elementKey] = element;
+      _storeElement(_elementKey, element);
       return _elementKey;
     });
     runtime.onMessage('ele_attr', (dynamic args) {
@@ -134,7 +145,7 @@ class JsDomSelector {
       List<int> elementKeys = [];
       for (var element in elements) {
         _elementKey++;
-        _elements[_elementKey] = element;
+        _storeElement(_elementKey, element);
         elementKeys.add(_elementKey);
       }
       return jsonEncode(elementKeys);
@@ -152,7 +163,7 @@ class JsDomSelector {
       List<int> elementKeys = [];
       for (var element in elements ?? []) {
         _elementKey++;
-        _elements[_elementKey] = element;
+        _storeElement(_elementKey, element);
         elementKeys.add(_elementKey);
       }
       return jsonEncode(elementKeys);
@@ -161,7 +172,7 @@ class JsDomSelector {
       final input = args[0];
       final id = args[1];
       _elementKey++;
-      _elements[_elementKey] = parse(input).getElementById(id);
+      _storeElement(_elementKey, parse(input).getElementById(id));
       return _elementKey;
     });
     runtime.onMessage('doc_select', (dynamic args) {
@@ -171,7 +182,7 @@ class JsDomSelector {
       List<int> elementKeys = [];
       for (var element in elements ?? []) {
         _elementKey++;
-        _elements[_elementKey] = element;
+        _storeElement(_elementKey, element);
         elementKeys.add(_elementKey);
       }
       return jsonEncode(elementKeys);
@@ -183,7 +194,7 @@ class JsDomSelector {
       List<int> elementKeys = [];
       for (var element in elements ?? []) {
         _elementKey++;
-        _elements[_elementKey] = element;
+        _storeElement(_elementKey, element);
         elementKeys.add(_elementKey);
       }
       return jsonEncode(elementKeys);

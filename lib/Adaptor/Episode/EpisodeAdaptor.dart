@@ -216,7 +216,21 @@ class _CachedVideosEntry {
 }
 
 const _kVideoCacheTtl = Duration(minutes: 15);
+const int _kMaxVideoCacheEntries = 60;
 final Map<String, _CachedVideosEntry> _videoCache = {};
+
+void _putVideoCache(String key, List<Video> videos) {
+  _videoCache.remove(key);
+  _videoCache[key] = _CachedVideosEntry(videos, DateTime.now());
+  while (_videoCache.length > _kMaxVideoCacheEntries) {
+    _videoCache.remove(_videoCache.keys.first);
+  }
+}
+
+void clearVideoCacheForSource(Source source) {
+  final prefix = '${source.managerId ?? source.runtimeType}:${source.id ?? source.name}:';
+  _videoCache.removeWhere((k, _) => k.startsWith(prefix));
+}
 
 bool _isLocalhostVideoUrl(String rawUrl) {
   final uri = Uri.tryParse(rawUrl.trim());
@@ -507,7 +521,7 @@ Future<List<Video>> getCombinedVideoList(Source source, DEpisode episode) async 
     final sortedVideos = indexed.map((e) => e.value).toList();
     final hasLocalhostUrl = sortedVideos.any((v) => _isLocalhostVideoUrl(v.url));
     if (!hasLocalhostUrl) {
-      _videoCache[cacheKey] = _CachedVideosEntry(sortedVideos, DateTime.now());
+      _putVideoCache(cacheKey, sortedVideos);
       episode.servers = sortedVideos;
     }
     return sortedVideos;

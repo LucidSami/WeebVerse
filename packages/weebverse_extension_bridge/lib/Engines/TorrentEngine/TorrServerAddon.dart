@@ -411,7 +411,14 @@ class TorrServerAddon extends Addon {
         title: title,
       );
     }
-    return await _waitForMetadata(controller, added.hash);
+    _activeHash = added.hash;
+    try {
+      return await _waitForMetadata(controller, added.hash);
+    } finally {
+      if (_startStreamFuture == null) {
+        scheduleStop(delay: const Duration(minutes: 2));
+      }
+    }
   }
 
   /// Removes the currently active torrent (added by [startStream]) and its

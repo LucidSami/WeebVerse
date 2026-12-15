@@ -311,6 +311,7 @@ class _SimklPinLoginDialogState extends State<_SimklPinLoginDialog>
   bool _loading = true;
   bool _cancelled = false;
   bool _polling = false;
+  int _pollIntervalSec = 5;
   Timer? _pollTimer;
 
   @override
@@ -330,10 +331,23 @@ class _SimklPinLoginDialogState extends State<_SimklPinLoginDialog>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      return;
+    }
     if (state == AppLifecycleState.resumed &&
         !_cancelled &&
         _userCode != null) {
       unawaited(_pollStatus());
+      if (_pollTimer == null || !_pollTimer!.isActive) {
+        _pollTimer = Timer.periodic(
+          Duration(seconds: _pollIntervalSec),
+          (_) => _pollStatus(),
+        );
+      }
     }
   }
 
@@ -385,9 +399,10 @@ class _SimklPinLoginDialogState extends State<_SimklPinLoginDialog>
         _loading = false;
       });
 
+      _pollIntervalSec = intervalSec.clamp(4, 15);
       _pollTimer?.cancel();
       _pollTimer = Timer.periodic(
-        Duration(seconds: intervalSec.clamp(4, 15)),
+        Duration(seconds: _pollIntervalSec),
         (_) => _pollStatus(),
       );
     } catch (e) {

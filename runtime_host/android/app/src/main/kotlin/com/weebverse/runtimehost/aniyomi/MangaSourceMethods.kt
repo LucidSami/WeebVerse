@@ -194,7 +194,15 @@ class MangaSourceMethods(sourceID: String, langIndex: Int = 0) : AniyomiSourceMe
             }
 
             if (chapters.isNotEmpty()) {
-                cachedChapters[cacheKey(smanga.url)] = chapters
+                val origKey = cacheKey(smanga.url)
+                cachedChapters[origKey] = chapters
+                val resolvedUrl = runCatching { resolvedManga.url }.getOrNull()
+                if (!resolvedUrl.isNullOrBlank()) {
+                    val resolvedKey = cacheKey(resolvedUrl)
+                    if (resolvedKey != origKey) {
+                        cachedChapters[resolvedKey] = chapters
+                    }
+                }
                 chapters.forEach { ch ->
                     val memo = ch.memo
                     if (memo != null && memo.isNotEmpty()) {

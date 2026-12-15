@@ -97,6 +97,43 @@ class CloudStreamSourceMethods<T extends Source>
     return compute(Pages.fromJson, result);
   }
 
+  /// Extracts a clean URL from the bridge's `getLoadUrl` response, which may
+  /// arrive as a `Map` (`{"url": "..."}`), a JSON object string, or a plain URL
+  /// string. Rejects empty, `"null"`, and malformed stringified map values.
+  static String? extractLoadUrl(dynamic result) {
+    if (result == null) return null;
+    String? candidate;
+    if (result is Map) {
+      final raw = result['url'];
+      candidate = raw?.toString();
+    } else if (result is String) {
+      final trimmed = result.trim();
+      if (trimmed.isEmpty) return null;
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is Map) {
+            candidate = decoded['url']?.toString();
+          } else {
+            return null;
+          }
+        } catch (_) {
+          // Reject stringified Dart map literals like "{url: null}"
+          return null;
+        }
+      } else {
+        candidate = trimmed;
+      }
+    } else {
+      candidate = result.toString();
+    }
+    final url = candidate?.trim();
+    if (url == null || url.isEmpty || url == 'null' || url.startsWith('{')) {
+      return null;
+    }
+    return url;
+  }
+
   Future<String?> getLoadUrl(String syncName, String id) async {
     try {
       final args = _withSourcePlugin({
@@ -109,9 +146,7 @@ class CloudStreamSourceMethods<T extends Source>
           ? await const MethodChannel('cloudstreamExtensionBridge')
               .invokeMethod<dynamic>('getLoadUrl', args)
           : await bridge.call<dynamic>('getLoadUrl', args);
-      final url = result?.toString().trim();
-      if (url == null || url.isEmpty || url == 'null') return null;
-      return url;
+      return extractLoadUrl(result);
     } catch (_) {
       return null;
     }

@@ -171,10 +171,18 @@ class HomeScreenDesktopState extends State<HomeScreenDesktop> {
                 ),
               ),
               const SizedBox(height: 2.0),
-              _buildInfoRow(screen.firstInfoString,
-                  (data.episodesWatched ?? 0).toString(), theme.primary),
-              _buildInfoRow(screen.secondInfoString,
-                  (data.chapterRead ?? 0).toString(), theme.primary),
+              Obx(() {
+                data.statsVersion.value;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildInfoRow(screen.firstInfoString,
+                        (data.episodesWatched ?? 0).toString(), theme.primary),
+                    _buildInfoRow(screen.secondInfoString,
+                        (data.chapterRead ?? 0).toString(), theme.primary),
+                  ],
+                );
+              }),
             ],
           ),
         ],

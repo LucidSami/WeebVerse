@@ -8,6 +8,7 @@ import '../VideoCacheManager.dart';
 import 'package:weebverse_extension_bridge/AddonManager.dart';
 import 'package:weebverse_extension_bridge/Engines/TorrentEngine/LibTorrentAddon.dart';
 import 'package:weebverse_extension_bridge/Models/Video.dart' as v;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:media_kit/media_kit.dart';
@@ -56,7 +57,7 @@ class MediaKitPlayer extends BaseVideoPlayer {
   MediaKitPlayer(super.resizeMode, PlayerSettings super.settings) {
     player = Player(
       configuration: const PlayerConfiguration(
-        logLevel: MPVLogLevel.v,
+        logLevel: kDebugMode ? MPVLogLevel.warn : MPVLogLevel.error,
         bufferSize: 1024 * 1024 * 256,
       ),
     );
@@ -385,11 +386,17 @@ class MediaKitPlayer extends BaseVideoPlayer {
     ]);
 
     if (videoController.player.platform is NativePlayer) {
+      var pausedForCache = false;
       observeNativePropertyBool("paused-for-cache", (value) async {
+        pausedForCache = value;
         isBuffering.value = value;
       });
       observeNativePropertyDouble("demuxer-cache-time", (v) async {
-        if (v < 1.0) isBuffering.value = true;
+        if (v < 1.0) {
+          isBuffering.value = true;
+        } else if (!pausedForCache && v >= 1.5 && isBuffering.value) {
+          isBuffering.value = false;
+        }
       });
 
       observeNativePropertyInt("chapter-list/count", (value) async {

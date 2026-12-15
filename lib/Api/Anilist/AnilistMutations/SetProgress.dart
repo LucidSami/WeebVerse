@@ -113,9 +113,11 @@ extension on AnilistMutations {
         Anilist.episodesWatched =
             Anilist.episodesWatched! + (progress - oldProgress);
         saveData(PrefName.anilistEpisodesWatched, Anilist.episodesWatched!);
+        Anilist.notifyStatsChanged();
       } else if (media.manga != null && Anilist.chapterRead != null) {
         Anilist.chapterRead = Anilist.chapterRead! + (progress - oldProgress);
         saveData(PrefName.anilistChaptersRead, Anilist.chapterRead!);
+        Anilist.notifyStatsChanged();
       }
     }
 

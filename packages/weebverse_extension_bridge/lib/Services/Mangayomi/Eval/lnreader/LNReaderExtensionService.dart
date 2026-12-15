@@ -137,7 +137,7 @@ const require = (package) => {
   }
 };
 ''');
-    runtime.evaluate('''
+    final initEval = runtime.evaluate('''
 ${source.sourceCode}
 var pluginInstance = module.exports.default || module.exports || exports.default || exports;
 if (typeof pluginInstance === 'function') {
@@ -148,8 +148,33 @@ if (typeof pluginInstance === 'function') {
 globalThis.extension = pluginInstance;
 var extension = pluginInstance;
 ''');
+    if (initEval.isError) {
+      try {
+        runtime.dispose();
+      } catch (_) {}
+      throw Exception(
+        'Failed to initialize LNReader plugin ${source.name}: ${initEval.stringResult}',
+      );
+    }
     _isInitialized = true;
   }
+
+  bool _isCloudflareLike(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('cloudflare') ||
+        msg.contains('cf_clearance') ||
+        msg.contains('just a moment') ||
+        msg.contains('turnstile') ||
+        msg.contains('http 403') ||
+        msg.contains('http 503') ||
+        msg.contains('status 403') ||
+        msg.contains('status 503') ||
+        msg.contains('statuscode: 403') ||
+        msg.contains('statuscode: 503');
+  }
+
+  int _inFlight = 0;
+  bool _pendingDispose = false;
 
   @override
   Map<String, String> getHeaders() {
@@ -224,7 +249,8 @@ var extension = pluginInstance;
           )
           .toList();
       return MPages(list: list, hasNextPage: list.isNotEmpty);
-    } catch (_) {
+    } catch (e) {
+      if (_isCloudflareLike(e)) rethrow;
       try {
         final res = await _extensionCallAsync(
           'popularNovels($page, {showLatestNovels: false, filters: extension.filters})',
@@ -244,7 +270,8 @@ var extension = pluginInstance;
             )
             .toList();
         return MPages(list: list, hasNextPage: list.isNotEmpty);
-      } catch (_) {
+      } catch (e2) {
+        if (_isCloudflareLike(e2)) rethrow;
         return MPages(list: [], hasNextPage: false);
       }
     }
@@ -336,24 +363,35 @@ var extension = pluginInstance;
 
   @override
   Future<String> getHtmlContent(String name, String url) async {
-    _init();
-    final asyncRes = await runtime.evaluateAsync(
-      'jsonStringify(() => extension.parseChapter(${jsonEncode(url)}))',
-    );
-    if (asyncRes.isError) {
-      throw Exception('LNReader parseChapter error: ${asyncRes.stringResult}');
+    if (_disposed || _pendingDispose) {
+      throw StateError('LNReaderExtensionService for ${source.name} is disposed');
     }
-    final promiseRes = await runtime.handlePromise(asyncRes);
-    if (promiseRes.isError) {
-      throw Exception('LNReader parseChapter promise error: ${promiseRes.stringResult}');
-    }
-    final raw = promiseRes.stringResult;
-    if (raw.isEmpty || raw == 'undefined') return '';
+    _inFlight++;
     try {
-      final decoded = jsonDecode(raw);
-      return decoded is String ? decoded : (decoded?.toString() ?? '');
-    } catch (_) {
-      return raw;
+      _init();
+      final asyncRes = await runtime.evaluateAsync(
+        'jsonStringify(() => extension.parseChapter(${jsonEncode(url)}))',
+      );
+      if (asyncRes.isError) {
+        throw Exception('LNReader parseChapter error: ${asyncRes.stringResult}');
+      }
+      final promiseRes = await runtime.handlePromise(asyncRes);
+      if (promiseRes.isError) {
+        throw Exception('LNReader parseChapter promise error: ${promiseRes.stringResult}');
+      }
+      final raw = promiseRes.stringResult;
+      if (raw.isEmpty || raw == 'undefined') return '';
+      try {
+        final decoded = jsonDecode(raw);
+        return decoded is String ? decoded : (decoded?.toString() ?? '');
+      } catch (_) {
+        return raw;
+      }
+    } finally {
+      _inFlight--;
+      if (_pendingDispose && _inFlight <= 0 && !_disposed && _isInitialized) {
+        dispose();
+      }
     }
   }
 
@@ -400,13 +438,24 @@ var extension = pluginInstance;
   }
 
   T _extensionCall<T>(String call, T def) {
+    if (_disposed) {
+      throw StateError('LNReaderExtensionService for ${source.name} is disposed');
+    }
     _init();
 
     try {
       final res = runtime.evaluate('JSON.stringify(extension.$call)');
-
-      return jsonDecode(res.stringResult) as T;
-    } catch (_) {
+      if (res.isError) {
+        throw Exception('LNReader eval error ($call): ${res.stringResult}');
+      }
+      final raw = res.stringResult.trim();
+      if (raw.isEmpty || raw == 'undefined' || raw == 'null') {
+        if (def != null) return def;
+        return null as T;
+      }
+      return jsonDecode(raw) as T;
+    } catch (e) {
+      if (_isCloudflareLike(e)) rethrow;
       if (def != null) {
         return def;
       }
@@ -415,19 +464,40 @@ var extension = pluginInstance;
   }
 
   Future<T> _extensionCallAsync<T>(String call, T def) async {
-    _init();
-
+    if (_disposed || _pendingDispose) {
+      throw StateError('LNReaderExtensionService for ${source.name} is disposed');
+    }
+    _inFlight++;
     try {
-      final promised = await runtime.handlePromise(
-        await runtime.evaluateAsync('jsonStringify(() => extension.$call)'),
-      );
+      _init();
 
-      return jsonDecode(promised.stringResult) as T;
+      final evaluated = await runtime.evaluateAsync(
+        'jsonStringify(() => extension.$call)',
+      );
+      if (evaluated.isError) {
+        throw Exception('LNReader async eval error ($call): ${evaluated.stringResult}');
+      }
+      final promised = await runtime.handlePromise(evaluated);
+      if (promised.isError) {
+        throw Exception('LNReader async promise error ($call): ${promised.stringResult}');
+      }
+      final raw = promised.stringResult.trim();
+      if (raw.isEmpty || raw == 'undefined' || raw == 'null') {
+        if (def != null) return def;
+        return null as T;
+      }
+      return jsonDecode(raw) as T;
     } catch (e) {
+      if (_isCloudflareLike(e)) rethrow;
       if (def != null) {
         return def;
       }
       rethrow;
+    } finally {
+      _inFlight--;
+      if (_pendingDispose && _inFlight <= 0 && !_disposed && _isInitialized) {
+        dispose();
+      }
     }
   }
 
@@ -436,7 +506,12 @@ var extension = pluginInstance;
   @override
   void dispose() {
     if (_disposed || !_isInitialized) return;
+    if (_inFlight > 0) {
+      _pendingDispose = true;
+      return;
+    }
     _disposed = true;
+    _pendingDispose = false;
     runtime.dispose();
   }
 }

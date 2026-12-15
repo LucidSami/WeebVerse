@@ -119,15 +119,16 @@ actual object MangaExtensionLoader {
 
             val shouldBuildJar = when {
                 !jarFile.exists() -> true
-                apkFile.lastModified() > jarFile.lastModified() -> true
+                apkFile.lastModified() != jarFile.lastModified() -> true
                 else -> false
             }
 
             if (shouldBuildJar) {
                 try {
+                    PackageTools.invalidateClassLoader(jarFile.absolutePath)
                     PackageTools.dex2jar(apkPath, jarFile.absolutePath)
                     PackageTools.extractAssetsFromApk(apkPath, jarFile.absolutePath)
-                    PackageTools.invalidateClassLoader(jarFile.absolutePath)
+                    runCatching { jarFile.setLastModified(apkFile.lastModified()) }
                 } catch (e: Exception) {
                     Logger.log("Failed to build jar for ${apkFile.name}: ${e.message}")
                     throw e

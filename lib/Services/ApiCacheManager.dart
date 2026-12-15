@@ -16,7 +16,16 @@ class ApiCacheManager {
   factory ApiCacheManager() => instance;
   ApiCacheManager._internal();
 
+  static const int _maxMemoryEntries = 150;
   final Map<String, CacheEntry> _memoryCache = {};
+
+  void _putMemory(String key, CacheEntry entry) {
+    _memoryCache.remove(key);
+    _memoryCache[key] = entry;
+    while (_memoryCache.length > _maxMemoryEntries) {
+      _memoryCache.remove(_memoryCache.keys.first);
+    }
+  }
 
   /// Retrieves cached data if still valid, checking memory first then persistent disk.
   T? get<T>(String key) {
@@ -38,7 +47,7 @@ class ApiCacheManager {
         final expiry = decoded['expiry'] as int? ?? 0;
         if (DateTime.now().millisecondsSinceEpoch <= expiry) {
           final data = decoded['data'];
-          _memoryCache[key] = CacheEntry(data: data, expiryTime: expiry);
+          _putMemory(key, CacheEntry(data: data, expiryTime: expiry));
           return data as T?;
         } else {
           removeCustomData('api_cache_$key');
@@ -55,7 +64,7 @@ class ApiCacheManager {
   void set(String key, dynamic data, {Duration ttl = const Duration(minutes: 15)}) {
     if (data == null) return;
     final expiry = DateTime.now().add(ttl).millisecondsSinceEpoch;
-    _memoryCache[key] = CacheEntry(data: data, expiryTime: expiry);
+    _putMemory(key, CacheEntry(data: data, expiryTime: expiry));
 
     try {
       final jsonStr = jsonEncode({
@@ -90,8 +99,9 @@ class ApiCacheManager {
     } catch (_) {}
   }
 
-  /// Clears all memory cache.
+  /// Clears all memory and persistent API cache entries.
   void clear() {
     _memoryCache.clear();
+    invalidatePrefix('');
   }
 }

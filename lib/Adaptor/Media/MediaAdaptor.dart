@@ -383,7 +383,9 @@ class MediaGridState extends State<MediaAdaptor> {
           options: CarouselOptions(
             height: height,
             viewportFraction: 1.0,
-            autoPlay: widget.mediaList != null,
+            autoPlay: widget.mediaList != null &&
+                _mediaList.length > 1 &&
+                TickerMode.of(context),
             autoPlayInterval: const Duration(seconds: 5),
             autoPlayAnimationDuration: const Duration(milliseconds: 800),
             autoPlayCurve: Curves.fastOutSlowIn,

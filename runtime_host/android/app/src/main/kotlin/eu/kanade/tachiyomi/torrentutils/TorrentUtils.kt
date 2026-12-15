@@ -9,6 +9,8 @@ import okhttp3.Request
 
 object TorrentUtils {
 
+    private val httpClient: OkHttpClient by lazy { OkHttpClient() }
+
     fun getTorrentInfo(url: String, title: String): TorrentInfo {
         if (url.startsWith("magnet:") || url.startsWith("magnet?")) {
             val info = parseMagnet(url)
@@ -21,9 +23,8 @@ object TorrentUtils {
         
         try {
             val bytes = if (url.startsWith("http://") || url.startsWith("https://")) {
-                val client = OkHttpClient()
                 val request = Request.Builder().url(url).build()
-                client.newCall(request).execute().use { response ->
+                httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw Exception("HTTP error: ${response.code}")
                     response.body.bytes()
                 }

@@ -8,9 +8,11 @@ import 'package:flutter/cupertino.dart';
 import 'package:fuzzywuzzy/fuzzywuzzy.dart';
 import 'package:get/get.dart';
 
+import '../../../../Adaptor/Episode/EpisodeAdaptor.dart';
 import '../../../../DataClass/Media.dart';
 import '../../../../Preferences/IsarDataClasses/ShowResponse/ShowResponse.dart';
 import '../../../../Preferences/PrefManager.dart';
+import '../../../../Services/ApiCacheManager.dart';
 import '../../../../Widgets/CustomBottomDialog.dart';
 import '../../../Settings/language.dart';
 import 'Functions/CloudflareHelper.dart';
@@ -219,20 +221,35 @@ abstract class BaseParser extends GetxController {
 
   CancelableOperation? _currentOperation;
   bool _usedCachedShowResponse = false;
+  bool _usedDirectSyncMatch = false;
+  int _searchGeneration = 0;
 
   bool get usedCachedShowResponse => _usedCachedShowResponse;
+  bool get usedDirectSyncMatch => _usedDirectSyncMatch;
+  int get searchGeneration => _searchGeneration;
+  int advanceSearchGeneration() => ++_searchGeneration;
 
   Future<void> searchMedia(
     Source source,
     Media mediaData, {
     Function(DMedia? response)? onFinish,
+    bool bypassDirectSync = false,
   }) async {
+    final gen = advanceSearchGeneration();
     _currentOperation?.cancel();
 
     _currentOperation = CancelableOperation.fromFuture(
-      _performSearch(source, mediaData, onFinish),
+      _performSearch(
+        source,
+        mediaData,
+        onFinish,
+        generation: gen,
+        bypassDirectSync: bypassDirectSync,
+      ),
       onCancel: () {
-        status.value = "Search canceled";
+        if (gen == _searchGeneration) {
+          status.value = "Search canceled";
+        }
       },
     );
 
@@ -242,13 +259,19 @@ abstract class BaseParser extends GetxController {
   Future<void> _performSearch(
     Source source,
     Media mediaData,
-    Function(DMedia? response)? onFinish,
-  ) async {
+    Function(DMedia? response)? onFinish, {
+    required int generation,
+    bool bypassDirectSync = false,
+  }) async {
+    bool isStale() => generation != _searchGeneration;
     try {
+      if (isStale()) return;
       _usedCachedShowResponse = false;
+      _usedDirectSyncMatch = false;
       selectedMedia.value = null;
       status.value = "Searching...";
       var saved = _loadShowResponse(source, mediaData);
+      if (isStale()) return;
       if (saved != null) {
         final savedMemo = _loadShowMemo(source, mediaData);
         var response = DMedia(
@@ -257,6 +280,7 @@ abstract class BaseParser extends GetxController {
           url: saved.link,
           memo: savedMemo,
         );
+        if (isStale()) return;
         selectedMedia.value = response;
         _usedCachedShowResponse = true;
         _saveShowResponse(mediaData, response, source, selected: true);
@@ -278,12 +302,14 @@ abstract class BaseParser extends GetxController {
       Object? cloudflareError;
       final attemptedQueries = <String>{};
 
-      if (mediaData.simkl &&
+      if (!bypassDirectSync &&
+          mediaData.simkl &&
           mediaData.idImdb != null &&
           mediaData.idImdb!.isNotEmpty) {
         final methods = source.methods;
         if (methods is CloudStreamSourceMethods) {
           final directUrl = await methods.getLoadUrl('Imdb', mediaData.idImdb!);
+          if (isStale()) return;
           if (directUrl != null && directUrl.isNotEmpty) {
             bestMatch = DMedia(
               title: mediaData.mainName(),
@@ -291,6 +317,7 @@ abstract class BaseParser extends GetxController {
               url: directUrl,
             );
             bestScore = 1.0;
+            _usedDirectSyncMatch = true;
           }
         }
       }
@@ -325,12 +352,14 @@ abstract class BaseParser extends GetxController {
       }
 
       Future<bool> searchCandidate(String queryText) async {
+        if (isStale()) return false;
         final cleanQuery = queryText.trim();
         if (cleanQuery.isEmpty) return true;
         if (!attemptedQueries.add(cleanQuery.toLowerCase())) return true;
         status.value = "Searching : $cleanQuery";
         try {
           final res = await source.methods.search(cleanQuery, 1, []);
+          if (isStale()) return false;
           final validList = res.list
               .where((m) => m.title != null && m.title!.trim().isNotEmpty)
               .toList();
@@ -426,6 +455,7 @@ abstract class BaseParser extends GetxController {
         }
       }
 
+      if (isStale()) return;
       final response = (bestMatch != null && bestScore >= 0.38) ? bestMatch : null;
       if (response != null) {
         error.value = null;
@@ -459,6 +489,7 @@ abstract class BaseParser extends GetxController {
         onFinish?.call(response);
       }
     } catch (e, c) {
+      if (isStale()) return;
       if (CloudflareHelper.isCloudflareError(e)) {
         status.value = "Cloudflare verification required";
         error.value = ParserError(
@@ -553,20 +584,42 @@ abstract class BaseParser extends GetxController {
     }
   }
 
-  void clearResponseCache(Source source, Media mediaData) {
+  void clearResponseCache(
+    Source source,
+    Media mediaData, {
+    bool bypassDirectSync = false,
+  }) {
+    advanceSearchGeneration();
+    _currentOperation?.cancel();
+
     final key = responseCacheKey(
       source,
       mediaData.id,
       isSimkl: mediaData.simkl,
     );
     final legacyKey = legacyResponseCacheKey(source, mediaData.id);
-    removeCustomData(key);
-    removeCustomData('${key}_memo');
+    removeCustomData<ShowResponse>(key);
+    removeCustomData<String>('${key}_memo');
     if (!mediaData.simkl) {
-      removeCustomData(legacyKey);
-      removeCustomData('${legacyKey}_memo');
+      removeCustomData<ShowResponse>(legacyKey);
+      removeCustomData<String>('${legacyKey}_memo');
     }
-    searchMedia(source, mediaData);
+
+    clearVideoCacheForSource(source);
+
+    final methods = source.methods;
+    if (methods is MangayomiSourceMethods) {
+      invalidateExtensionService(source.id);
+    } else if (methods is LnReaderSourceMethods) {
+      LnReaderSourceMethods.invalidate(source.id);
+    }
+    if (mediaData.simkl) {
+      ApiCacheManager.instance.invalidatePrefix('simkl_episodes_${mediaData.id}');
+    }
+
+    mediaData.anime?.episodes = null;
+    mediaData.manga?.chapters = null;
+    searchMedia(source, mediaData, bypassDirectSync: bypassDirectSync);
   }
 
   Future<void> retryAfterCloudflare(Media mediaData) async {

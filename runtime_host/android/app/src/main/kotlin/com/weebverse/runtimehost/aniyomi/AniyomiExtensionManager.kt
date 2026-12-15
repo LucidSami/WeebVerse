@@ -21,22 +21,23 @@ import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
 
 class AniyomiExtensionManager(var context: Context) {
-    lateinit var installedAnimeExtensions: List<AnimeExtension.Installed>
-    lateinit var installedMangaExtensions: List<MangaExtension.Installed>
+    @Volatile
+    var installedAnimeExtensions: List<AnimeExtension.Installed> = emptyList()
+    @Volatile
+    var installedMangaExtensions: List<MangaExtension.Installed> = emptyList()
     private val json: Json by injectLazy()
 
     fun fetchInstalledAnimeExtensions(path: String?): List<AnimeExtension.Installed> {
-        installedAnimeExtensions = emptyList() // Clear previous state
-        installedAnimeExtensions = AnimeExtensionLoader.loadExtensions(context, path)
-        return installedAnimeExtensions
+        val loaded = AnimeExtensionLoader.loadExtensions(context, path)
+        installedAnimeExtensions = loaded
+        return loaded
     }
 
     fun fetchInstalledMangaExtensions(path: String?): List<MangaExtension.Installed> {
-        installedMangaExtensions = emptyList() // Clear previous state
         val sources = ExtensionLoader.loadMangaExtensions(context, path)
-        installedMangaExtensions =
-            sources.filterIsInstance<MangaLoadResult.Success>().map { it.extension }
-        return installedMangaExtensions
+        val loaded = sources.filterIsInstance<MangaLoadResult.Success>().map { it.extension }
+        installedMangaExtensions = loaded
+        return loaded
     }
 
     suspend fun findAvailableAnimeExtensions(repo: String): List<AnimeExtension.Available> {

@@ -7,6 +7,8 @@ import 'package:path/path.dart' as path;
 
 import '../../../Engines/JavaEngine/Bridge/JniBridge.dart';
 import '../../../Engines/JavaEngine/Bridge/JavaBridgeFactory.dart';
+import '../../../Engines/JavaEngine/Bridge/SidecarBridge.dart';
+import '../../../Engines/JavaEngine/JavaBridgeServer.dart';
 import '../../../ExtensionBridge.dart';
 import '../../../Extensions/DownloadablePlugin.dart';
 import '../../../Extensions/ExtensionBridge.dart';
@@ -70,6 +72,12 @@ class CloudStreamDesktopExtensions extends Extension {
     final filePath = await plugin.getPath();
 
     await BridgeChannels.init();
+
+    await JavaBridgeServer.ensureSharedStarted();
+
+    if (jni is SidecarBridge) {
+      (jni as SidecarBridge).onProcessExit = resetInitialization;
+    }
 
     await jni.init(pluginJarPath: filePath);
 
@@ -307,10 +315,14 @@ class CloudStreamDesktopExtensions extends Extension {
     final s = source as CdSource;
     final type = source.itemType!;
 
-    final pluginUrl = s.pluginUrl;
-    if (pluginUrl == null || pluginUrl.isEmpty) {
+    final rawPluginUrl = s.pluginUrl;
+    if (rawPluginUrl == null || rawPluginUrl.isEmpty) {
       throw Exception("Plugin URL missing");
     }
+    final pluginUrl = Extension.normalizeRepoUrl(
+      rawPluginUrl,
+      allowCuttlyShortcode: true,
+    );
 
     final dir = await WeebVerseExtensionBridge.context.getDirectory(
       subPath: _dirSubPath(type),

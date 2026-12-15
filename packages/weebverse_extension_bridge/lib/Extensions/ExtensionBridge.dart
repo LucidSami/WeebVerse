@@ -40,5 +40,5 @@ class JniExtensionBridge implements ExtensionBridge {
 
   @override
   Future<T> call<T>(String method, Map<String, dynamic> args) =>
-      bridge.call(method, args);
+      bridge.call<T>(method, args, true);
 }

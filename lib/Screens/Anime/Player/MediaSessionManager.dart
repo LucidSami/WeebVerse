@@ -24,6 +24,8 @@ class MediaSessionManager implements MediaSessionAdapter {
   final List<Worker> _workers = [];
 
   bool _active = false;
+  Duration? _lastSentPosition;
+  DateTime? _lastSentAt;
 
   MediaSessionManager({
     required this.player,
@@ -122,8 +124,26 @@ class MediaSessionManager implements MediaSessionAdapter {
 
   void _observePlayer() {
     _workers.add(
-      ever(player.currentTime, (_) {
-        updatePlayback();
+      ever(player.currentTime, (Duration pos) {
+        final lastAt = _lastSentAt;
+        final lastPos = _lastSentPosition;
+        if (lastAt == null || lastPos == null) {
+          updatePlayback();
+          return;
+        }
+        final now = DateTime.now();
+        final elapsed = now.difference(lastAt);
+        if (elapsed >= const Duration(seconds: 10)) {
+          updatePlayback();
+          return;
+        }
+        final expectedDeltaMs = (elapsed.inMilliseconds *
+                (player.isPlaying.value ? player.currentSpeed.value : 0.0))
+            .round();
+        final expectedPos = lastPos + Duration(milliseconds: expectedDeltaMs);
+        if ((pos - expectedPos).abs() >= const Duration(seconds: 2)) {
+          updatePlayback();
+        }
       }),
     );
 
@@ -207,8 +227,11 @@ class MediaSessionManager implements MediaSessionAdapter {
         status = PlaybackStatus.paused;
       }
 
+      final pos = player.currentTime.value;
+      _lastSentPosition = pos;
+      _lastSentAt = DateTime.now();
       await FlutterMediaSessionPlatform.instance.updatePlaybackState(
-        PlaybackState(status: status, position: player.currentTime.value),
+        PlaybackState(status: status, position: pos),
       );
     } catch (_) {}
   }

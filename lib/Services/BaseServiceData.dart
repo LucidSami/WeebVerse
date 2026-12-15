@@ -18,6 +18,11 @@ abstract class BaseServiceData extends GetxController {
   int unreadNotificationCount = 0;
   int? episodesWatched;
   int? chapterRead;
+  final RxInt statsVersion = 0.obs;
+
+  void notifyStatsChanged() {
+    statsVersion.value++;
+  }
 
   bool getSavedToken();
 
