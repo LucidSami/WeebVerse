@@ -67,8 +67,13 @@ class SimklController extends BaseServiceData {
     if (cleaned.isEmpty) return;
     token.value = cleaned;
     saveData(PrefName.simklToken, cleaned);
-    await query?.getUserData(force: true);
-    isInitialized.value = true;
+    final ok = await (query?.getUserData(force: true) ?? Future.value(false));
+    isInitialized.value = ok;
+    if (!ok) {
+      token.value = '';
+      saveData(PrefName.simklToken, '');
+      throw Exception('Failed to verify Simkl token with Simkl API');
+    }
   }
 
   @override

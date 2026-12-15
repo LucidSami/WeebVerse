@@ -257,26 +257,39 @@ class _ExtensionListState extends State<ExtensionList> {
 
   Widget _buildSourceCard(Source source, int index) {
     return ThemedContainer(
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       borderRadius: BorderRadius.circular(24),
       margin: EdgeInsets.symmetric(
         vertical: 6,
         horizontal: widget.isInstalled ? 0 : 8,
       ),
       context: context,
-      child: ListTile(
-        leading: ClipRRect(
-          borderRadius: BorderRadius.circular(64),
-          child: SizedBox(width: 42, height: 42, child: _buildIcon(source)),
-        ),
-        title: Text(
-          source.name ?? 'Unknown Source',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: _titleStyle,
-        ),
-        subtitle: _buildSubtitle(source),
-        trailing: _buildTrailing(source, index),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(64),
+            child: SizedBox(width: 40, height: 40, child: _buildIcon(source)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  source.name ?? 'Unknown Source',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: _titleStyle,
+                ),
+                _buildSubtitle(source),
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          _buildTrailing(source, index),
+        ],
       ),
     );
   }
@@ -467,20 +480,46 @@ class _ExtensionListState extends State<ExtensionList> {
   }
 
   Widget _buildTrailing(Source source, int index) {
-    final isBusy = source.id != null && _busySourceIds.contains(source.id);
+    final progress = source.id != null ? state.installProgress[source.id] : null;
+    final isBusy =
+        (source.id != null && _busySourceIds.contains(source.id)) ||
+        progress != null;
+    final hasProgress = progress != null && progress > 0 && progress < 1.0;
 
     if (!widget.isInstalled) {
       if (isBusy) {
-        return const Padding(
-          padding: EdgeInsets.all(12),
-          child: SizedBox(
-            width: 24,
-            height: 24,
-            child: CircularProgressIndicator(strokeWidth: 2.5),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hasProgress) ...[
+                Text(
+                  '${(progress * 100).round()}%',
+                  style: const TextStyle(
+                    fontFamily: 'Poppins',
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  value: hasProgress ? progress : null,
+                  strokeWidth: 2.5,
+                ),
+              ),
+            ],
           ),
         );
       }
       return IconButton(
+        padding: const EdgeInsets.all(6),
+        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        visualDensity: VisualDensity.compact,
         icon: const Icon(Icons.download_rounded),
         tooltip: 'Install',
         onPressed: () => _installSource(source),
@@ -491,29 +530,41 @@ class _ExtensionListState extends State<ExtensionList> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (isBusy)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             child: SizedBox(
               width: 20,
               height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2),
+              child: CircularProgressIndicator(
+                value: hasProgress ? progress : null,
+                strokeWidth: 2,
+              ),
             ),
           )
         else ...[
           if (source.hasUpdate ?? false)
             IconButton(
-              icon: const Icon(Icons.update_rounded),
+              padding: const EdgeInsets.all(6),
+              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.update_rounded, size: 20),
               tooltip: 'Update',
               onPressed: () => _updateSource(source),
             ),
           IconButton(
-            icon: const Icon(Icons.delete_rounded),
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.delete_rounded, size: 20),
             tooltip: 'Uninstall',
             onPressed: () => _uninstallSource(source),
           ),
         ],
         IconButton(
-          icon: const Icon(Icons.settings_rounded),
+          padding: const EdgeInsets.all(6),
+          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.settings_rounded, size: 20),
           tooltip: 'Settings',
           onPressed: () async {
             final methods = source.methods;
@@ -541,10 +592,10 @@ class _ExtensionListState extends State<ExtensionList> {
           },
         ),
         Padding(
-          padding: const EdgeInsets.only(left: 8),
+          padding: const EdgeInsets.only(left: 4),
           child: ReorderableDragStartListener(
             index: index,
-            child: const Icon(Icons.drag_indicator_rounded),
+            child: const Icon(Icons.drag_indicator_rounded, size: 20),
           ),
         ),
       ],

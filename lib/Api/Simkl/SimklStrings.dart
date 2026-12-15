@@ -1,18 +1,45 @@
+import '../../Preferences/PrefManager.dart';
+
 class SimklStrings {
   static const String apiBase = 'https://api.simkl.com';
   static const String webBase = 'https://simkl.com';
   static const String imageBase = 'https://simkl.in';
+  static const String redirectUri = 'weebverse://simkl';
 
   static const String defaultClientId =
       '8619718cebfec7ce9a405b856bbd4a7508ec29168072402dfd8ca3a65c56df3f';
 
+  static String get customClientId {
+    try {
+      return loadData(PrefName.simklCustomClientId).trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static String get customClientSecret {
+    try {
+      return loadData(PrefName.simklCustomClientSecret).trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
   static String get clientId {
+    final custom = customClientId;
+    if (custom.isNotEmpty) return custom;
     const envId = String.fromEnvironment('SIMKL_CLIENT_ID');
     return envId.isNotEmpty ? envId : defaultClientId;
   }
 
-  static String get clientSecret =>
-      const String.fromEnvironment('SIMKL_CLIENT_SECRET');
+  static String get clientSecret {
+    final custom = customClientSecret;
+    if (custom.isNotEmpty) return custom;
+    return const String.fromEnvironment('SIMKL_CLIENT_SECRET');
+  }
+
+  static bool get hasWeebVerseApp => clientId != defaultClientId;
+  static bool get supportsBrowserOAuth => clientSecret.isNotEmpty;
 
   static String? posterUrl(String? poster) {
     final p = poster?.trim();

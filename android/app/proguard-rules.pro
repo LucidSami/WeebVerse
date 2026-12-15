@@ -11,6 +11,9 @@
 -keep class androidx.fragment.** { *; }
 -keep class androidx.preference.** { *; }
 -keep class androidx.core.** { *; }
+-keep class androidx.coordinatorlayout.** { *; }
+-keep class androidx.transition.** { *; }
+-keep class androidx.recyclerview.** { *; }
 -keep class com.google.android.material.** { *; }
 -keep class soko.ekibun.flutter_qjs.** { *; }
 

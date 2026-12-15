@@ -114,11 +114,16 @@ class WebViewResolver(
 
         fun destroyWebView() {
             main {
-                webView?.stopLoading()
-                webView?.destroy()
-                webView = null
-                shouldExit = true
-                Log.i(TAG, "Destroyed webview")
+                try {
+                    webView?.stopLoading()
+                    webView?.destroy()
+                } catch (t: Throwable) {
+                    logError(t)
+                } finally {
+                    webView = null
+                    shouldExit = true
+                    Log.i(TAG, "Destroyed webview")
+                }
             }
         }
 
@@ -149,7 +154,11 @@ class WebViewResolver(
 
                         if (script != null) {
                             runOnMainThread {
-                                view.evaluateJavascript(script) { scriptCallback?.invoke(it) }
+                                try {
+                                    view.evaluateJavascript(script) { scriptCallback?.invoke(it) }
+                                } catch (t: Throwable) {
+                                    logError(t)
+                                }
                             }
                         }
 
@@ -199,7 +208,8 @@ class WebViewResolver(
 
                                 else -> super.shouldInterceptRequest(view, request)
                             }
-                        } catch (_: Exception) {
+                        } catch (t: Throwable) {
+                            logError(t)
                             null
                         }
                     }
@@ -214,8 +224,9 @@ class WebViewResolver(
                     }
                 }
                 webView?.loadUrl(url, headers.toMap())
-            } catch (e: Exception) {
-                logError(e)
+            } catch (t: Throwable) {
+                logError(t)
+                shouldExit = true
             }
         }
 

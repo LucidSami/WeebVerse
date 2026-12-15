@@ -88,7 +88,11 @@ class SimklMoviesScreen extends BaseAnimeScreen {
           .get<Map<String, dynamic>>(SimklQueries.moviesPageCacheKey);
       if (cached != null) {
         try {
-          _populateFromMap(MediaMapWrapper.fromJson(cached).mediaMap);
+          final map = MediaMapWrapper.fromJson(cached).mediaMap;
+          if ((map['popular']?.isNotEmpty ?? false) &&
+              (map['topRated']?.isNotEmpty ?? false)) {
+            _populateFromMap(map);
+          }
         } catch (_) {}
       }
     }
@@ -142,6 +146,10 @@ class SimklMoviesScreen extends BaseAnimeScreen {
 
   @override
   Future<void>? loadNextPage() async {
+    if (popularMovies.value == null || popularMovies.value!.isEmpty) {
+      loadMore.value = true;
+      return;
+    }
     final nextPage = page + 1;
     final more = await (simkl.query as SimklQueries?)
         ?.loadMoviesFilter('POPULAR', page: nextPage);

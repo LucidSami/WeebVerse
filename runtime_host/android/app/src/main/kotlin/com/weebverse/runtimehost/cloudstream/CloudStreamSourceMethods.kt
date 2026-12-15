@@ -15,8 +15,40 @@ private fun Any?.toRawMap(): Map<String, Any?>? {
             json,
             object : com.fasterxml.jackson.core.type.TypeReference<Map<String, Any?>>() {}
         )
-    } catch (e: Exception) {
+    } catch (_: Throwable) {
         null
+    }
+}
+
+private fun sanitizeForCodec(value: Any?): Any? {
+    return when (value) {
+        null -> null
+        is Boolean, is Int, is Long, is Double, is Float, is String, is ByteArray -> value
+        is Number -> value.toDouble()
+        is Map<*, *> -> {
+            val out = HashMap<String, Any?>(value.size)
+            for ((k, v) in value) {
+                if (k != null) {
+                    out[k.toString()] = sanitizeForCodec(v)
+                }
+            }
+            out
+        }
+        is Iterable<*> -> {
+            val out = ArrayList<Any?>()
+            for (item in value) {
+                out.add(sanitizeForCodec(item))
+            }
+            out
+        }
+        is Array<*> -> {
+            val out = ArrayList<Any?>(value.size)
+            for (item in value) {
+                out.add(sanitizeForCodec(item))
+            }
+            out
+        }
+        else -> value.toString()
     }
 }
 
@@ -25,11 +57,17 @@ private fun <T : Any> T?.withExtraData(
     usedKeys: Set<String>,
     additionalExtra: Map<String, Any?> = emptyMap()
 ): Map<String, Any?> {
-    if (this == null) return topLevel.toRawMap() ?: topLevel
+    if (this == null) {
+        val rawTop = topLevel.toRawMap() ?: topLevel
+        @Suppress("UNCHECKED_CAST")
+        return sanitizeForCodec(rawTop) as Map<String, Any?>
+    }
     val raw = this.toRawMap() ?: emptyMap()
     val extra = raw.filterKeys { it !in usedKeys } + additionalExtra
     val composite = topLevel + mapOf("extraData" to extra)
-    return composite.toRawMap() ?: composite
+    val resolved = composite.toRawMap() ?: composite
+    @Suppress("UNCHECKED_CAST")
+    return sanitizeForCodec(resolved) as Map<String, Any?>
 }
 
 private fun isInvalidData(data: String): Boolean {
@@ -142,7 +180,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         return try {
             try {
                 executeSearch(query, page)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isSessionOrCsrfError(e)) {
                     Log.w(TAG, "CSRF/session error during search on '${provider.name}', resetting session state and retrying once...")
                     resetProviderSessionState(provider)
@@ -151,7 +190,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     throw e
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "ERROR: '${provider.name}' search failed for query '$query'", e)
             if (throwOnError) throw e
             mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
@@ -205,7 +245,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
     suspend fun getDetails(url: String): Map<String, Any?> {
         val res = try {
             provider.load(url)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             if (isSessionOrCsrfError(e)) {
                 Log.w(TAG, "CSRF/session error during load on '${provider.name}', resetting session state and retrying once...")
                 resetProviderSessionState(provider)
@@ -333,7 +374,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
         val rawLinks = java.util.concurrent.CopyOnWriteArrayList<ExtractorLink>()
         val subtitles = java.util.concurrent.CopyOnWriteArrayList<Map<String, Any?>>()
-        var cloudflareError: Exception? = null
+        var cloudflareError: Throwable? = null
 
         val onSubtitle: (SubtitleFile) -> Unit = { subtitle ->
             Log.d(TAG, "Subtitle found: ${subtitle.url}")
@@ -354,13 +395,15 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
 
         try {
             provider.loadLinks(data, false, onSubtitle, onLink)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             if (isSessionOrCsrfError(e) && rawLinks.isEmpty()) {
                 Log.w(TAG, "CSRF/session error during loadLinks on '${provider.name}', resetting session state and retrying once...")
                 resetProviderSessionState(provider)
                 try {
                     provider.loadLinks(data, false, onSubtitle, onLink)
-                } catch (eRetry: Exception) {
+                } catch (eRetry: Throwable) {
+                    if (eRetry is kotlinx.coroutines.CancellationException) throw eRetry
                     if (isCloudflareThrowable(eRetry)) cloudflareError = eRetry
                     Log.e(TAG, "Retry loadLinks failed for $data", eRetry)
                 }
@@ -375,7 +418,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     Log.i(TAG, "Retrying loadLinks with wrapped JSON: $wrapped")
                     try {
                         provider.loadLinks(wrapped, false, onSubtitle, onLink)
-                    } catch (e2: Exception) {
+                    } catch (e2: Throwable) {
+                        if (e2 is kotlinx.coroutines.CancellationException) throw e2
                         if (isCloudflareThrowable(e2) && cloudflareError == null) cloudflareError = e2
                         Log.e(TAG, "Wrapped retry failed", e2)
                     }
@@ -404,7 +448,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     provider.loadLinks(extractedData, false, onSubtitle, onLink)
                     smartFallbackSucceeded = rawLinks.isNotEmpty()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
                 Log.e(TAG, "Smart Fallback failed for $data — falling through to loadExtractor", e)
             }
@@ -413,7 +458,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                 Log.i(TAG, "Final resort: direct loadExtractor for: $data")
                 try {
                     loadExtractor(data, "", onSubtitle, onLink)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
                     Log.e(TAG, "Final resort loadExtractor also failed for $data", e)
                 }
@@ -438,7 +484,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
         val subtitles = java.util.concurrent.CopyOnWriteArrayList<Map<String, Any?>>()
         val linksFound = java.util.concurrent.atomic.AtomicBoolean(false)
-        var cloudflareError: Exception? = null
+        var cloudflareError: Throwable? = null
 
         val onSubtitleStream: (SubtitleFile) -> Unit = { subtitle ->
             Log.d(TAG, "Subtitle found (stream): ${subtitle.url}")
@@ -451,27 +497,35 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             )
             subtitles.add(subMap)
             // Notify stream listeners of late subtitles so already-received links get them
-            onLinkFound(mapOf(
-                "_eventType" to "subtitle",
-                "file" to subtitle.url,
-                "label" to subtitle.lang
-            ))
+            @Suppress("UNCHECKED_CAST")
+            val codecSub = sanitizeForCodec(
+                mapOf(
+                    "_eventType" to "subtitle",
+                    "file" to subtitle.url,
+                    "label" to subtitle.lang
+                )
+            ) as Map<String, Any?>
+            onLinkFound(codecSub)
         }
         val onLinkStream: (ExtractorLink) -> Unit = { link ->
             Log.d(TAG, "Link found (stream): ${link.url}")
             linksFound.set(true)
-            onLinkFound(linkToMap(link, subtitles.toList()))
+            // Subtitles stream separately via onSubtitleStream and merge in Dart,
+            // avoiding O(N*M) payload growth on each emitted video.
+            onLinkFound(linkToMap(link, emptyList()))
         }
 
         try {
             provider.loadLinks(data, false, onSubtitleStream, onLinkStream)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             if (isSessionOrCsrfError(e) && !linksFound.get()) {
                 Log.w(TAG, "CSRF/session error during loadLinksStream on '${provider.name}', resetting session state and retrying once...")
                 resetProviderSessionState(provider)
                 try {
                     provider.loadLinks(data, false, onSubtitleStream, onLinkStream)
-                } catch (eRetry: Exception) {
+                } catch (eRetry: Throwable) {
+                    if (eRetry is kotlinx.coroutines.CancellationException) throw eRetry
                     if (isCloudflareThrowable(eRetry)) cloudflareError = eRetry
                     Log.e(TAG, "Retry loadLinksStream failed for $data", eRetry)
                 }
@@ -486,7 +540,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     Log.i(TAG, "Retrying loadLinksStream with wrapped JSON: $wrapped")
                     try {
                         provider.loadLinks(wrapped, false, onSubtitleStream, onLinkStream)
-                    } catch (e2: Exception) {
+                    } catch (e2: Throwable) {
+                        if (e2 is kotlinx.coroutines.CancellationException) throw e2
                         if (isCloudflareThrowable(e2) && cloudflareError == null) cloudflareError = e2
                         Log.e(TAG, "Wrapped retry (stream) failed", e2)
                     }
@@ -515,7 +570,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     provider.loadLinks(extractedData, false, onSubtitleStream, onLinkStream)
                     smartFallbackSucceeded = linksFound.get()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
                 Log.e(TAG, "Smart Fallback (stream) failed for $data — falling through to loadExtractor", e)
             }
@@ -524,7 +580,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                 Log.i(TAG, "Final resort (stream): direct loadExtractor for: $data")
                 try {
                     loadExtractor(data, "", onSubtitleStream, onLinkStream)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
                     Log.e(TAG, "Final resort (stream) loadExtractor also failed for $data", e)
                 }

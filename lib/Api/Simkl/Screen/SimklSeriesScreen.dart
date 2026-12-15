@@ -68,7 +68,11 @@ class SimklSeriesScreen extends BaseMangaScreen {
           .get<Map<String, dynamic>>(SimklQueries.seriesPageCacheKey);
       if (cached != null) {
         try {
-          _populateFromMap(MediaMapWrapper.fromJson(cached).mediaMap);
+          final map = MediaMapWrapper.fromJson(cached).mediaMap;
+          if ((map['popular']?.isNotEmpty ?? false) &&
+              (map['topRated']?.isNotEmpty ?? false)) {
+            _populateFromMap(map);
+          }
         } catch (_) {}
       }
     }
@@ -115,9 +119,13 @@ class SimklSeriesScreen extends BaseMangaScreen {
 
   @override
   Future<void>? loadNextPage() async {
+    if (popularSeries.value == null || popularSeries.value!.isEmpty) {
+      loadMore.value = true;
+      return;
+    }
     final nextPage = page + 1;
     final more = await (simkl.query as SimklQueries?)
-        ?.loadSeriesFilter('TRENDING', page: nextPage);
+        ?.loadSeriesFilter('POPULAR', page: nextPage);
     if (more != null && more.isNotEmpty) {
       page = nextPage;
       final existing = (popularSeries.value ?? []).map((m) => m.id).toSet();
@@ -190,7 +198,7 @@ class SimklSeriesScreen extends BaseMangaScreen {
                 title: 'Popular TV Series',
                 mediaList: popularSeries.value!,
                 fetchMore: (p) =>
-                    simklQuery?.loadSeriesFilter('TRENDING', page: p) ??
+                    simklQuery?.loadSeriesFilter('POPULAR', page: p) ??
                     Future.value([]),
               ),
             );

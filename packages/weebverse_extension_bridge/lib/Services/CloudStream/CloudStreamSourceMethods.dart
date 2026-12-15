@@ -177,6 +177,8 @@ class CloudStreamSourceMethods<T extends Source>
     final controller = StreamController<List<Video>>();
     final emittedVideos = <Video>[];
     final sharedSubtitles = <Track>[];
+    Timer? pendingSubSyncTimer;
+    var hasPendingSubSync = false;
 
     List<Track> mergeSubs(List<Track>? existing) {
       final merged = List<Track>.from(existing ?? const <Track>[]);
@@ -189,6 +191,32 @@ class CloudStreamSourceMethods<T extends Source>
         }
       }
       return merged;
+    }
+
+    void flushSubSync() {
+      pendingSubSyncTimer?.cancel();
+      pendingSubSyncTimer = null;
+      if (!hasPendingSubSync) return;
+      hasPendingSubSync = false;
+      if (emittedVideos.isEmpty || controller.isClosed) return;
+      final updated = emittedVideos
+          .map(
+            (v) => Video(
+              v.title,
+              v.url,
+              v.quality,
+              headers: v.headers,
+              subtitles: mergeSubs(v.subtitles),
+              audios: v.audios,
+              timeStamps: v.timeStamps,
+              extraData: v.extraData,
+            ),
+          )
+          .toList();
+      emittedVideos
+        ..clear()
+        ..addAll(updated);
+      controller.add(updated);
     }
 
     final subscription = videoStreamChannel.receiveBroadcastStream({
@@ -212,24 +240,11 @@ class CloudStreamSourceMethods<T extends Source>
                 !sharedSubtitles.any((t) => t.file?.trim() == file)) {
               sharedSubtitles.add(track);
               if (emittedVideos.isNotEmpty && !controller.isClosed) {
-                final updated = emittedVideos
-                    .map(
-                      (v) => Video(
-                        v.title,
-                        v.url,
-                        v.quality,
-                        headers: v.headers,
-                        subtitles: mergeSubs(v.subtitles),
-                        audios: v.audios,
-                        timeStamps: v.timeStamps,
-                        extraData: v.extraData,
-                      ),
-                    )
-                    .toList();
-                emittedVideos
-                  ..clear()
-                  ..addAll(updated);
-                controller.add(updated);
+                hasPendingSubSync = true;
+                pendingSubSyncTimer ??= Timer(
+                  const Duration(milliseconds: 150),
+                  flushSubSync,
+                );
               }
             }
             return;
@@ -255,11 +270,13 @@ class CloudStreamSourceMethods<T extends Source>
         }
       },
       onError: (error) {
+        flushSubSync();
         if (!controller.isClosed) {
           controller.addError(error);
         }
       },
       onDone: () {
+        flushSubSync();
         if (!controller.isClosed) {
           controller.close();
         }
@@ -268,6 +285,8 @@ class CloudStreamSourceMethods<T extends Source>
     );
 
     controller.onCancel = () {
+      pendingSubSyncTimer?.cancel();
+      pendingSubSyncTimer = null;
       subscription.cancel();
       unawaited(cancelRequest(token));
     };

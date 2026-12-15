@@ -20,6 +20,8 @@ import '../../Network.dart';
 import '../../Shared/TachiyomiRepo.dart';
 import '../../Shared/ZipValidation.dart';
 import '../CloudStreamSourceMethods.dart';
+import '../CloudStreamAndroid/CloudStreamExtensions.dart'
+    show CloudStreamExtensions;
 import 'Models/Source.dart';
 
 class CloudStreamDesktopExtensions extends Extension {
@@ -119,13 +121,18 @@ class CloudStreamDesktopExtensions extends Extension {
         {"path": dir!.path},
       );
 
-      state(type).installed.value = result
+      final parsed = result
           .map((e) {
             final map = Map<String, dynamic>.from(e);
             map['itemType'] = type.index;
             return CdSource.fromJson(map);
           })
           .toList(growable: false);
+      state(type).installed.value =
+          CloudStreamExtensions.filterAndDedupeProvidersForBucket<CdSource>(
+            parsed,
+            type,
+          );
       reconcileInstalledWithAvailable(type);
     } catch (e) {
       Logger.log(

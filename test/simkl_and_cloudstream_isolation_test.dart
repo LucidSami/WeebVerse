@@ -305,5 +305,52 @@ void main() {
 
       expect(TrackSyncManager.instance.getRecentProgress(1001, isAnime: true), isNull);
     });
+
+    test('CloudStreamExtensions deduplicates and filters sibling providers by bucket', () {
+      const spPlugin = '/data/user/0/com.weebverse.app/app_flutter/cloudstream_plugins/movie/StreamPlay.cs3';
+      final spMain = CSource(
+        id: 'streamplay',
+        name: 'StreamPlay',
+        lang: 'en',
+        itemType: ItemType.movie,
+        tvTypes: ['MOVIE', 'TVSERIES', 'ANIME'],
+        sourcePlugin: spPlugin,
+      );
+      final spAnimeSibling = CSource(
+        id: 'streamplay-anime',
+        name: 'StreamPlay-Anime',
+        lang: 'en',
+        itemType: ItemType.movie,
+        tvTypes: ['ANIME', 'ANIMEMOVIE', 'OVA'],
+        sourcePlugin: spPlugin,
+      );
+      final spMainDup = CSource(
+        id: 'streamplay',
+        name: 'StreamPlay',
+        lang: 'en',
+        itemType: ItemType.movie,
+        tvTypes: ['MOVIE', 'TVSERIES', 'ANIME'],
+        sourcePlugin: spPlugin,
+      );
+
+      final movieFiltered = CloudStreamExtensions.filterAndDedupeProvidersForBucket(
+        [spMain, spAnimeSibling, spMainDup],
+        ItemType.movie,
+      );
+      expect(movieFiltered.map((e) => e.id).toList(), ['streamplay']);
+
+      final animeFiltered = CloudStreamExtensions.filterAndDedupeProvidersForBucket(
+        [spMain, spAnimeSibling, spMainDup],
+        ItemType.anime,
+      );
+      expect(animeFiltered.map((e) => e.id).toSet(), {'streamplay', 'streamplay-anime'});
+    });
+
+    test('SimklStrings falls back cleanly to default ID when no custom ID or define is set', () {
+      expect(SimklStrings.redirectUri, 'weebverse://simkl');
+      expect(SimklStrings.clientId, SimklStrings.defaultClientId);
+      expect(SimklStrings.hasWeebVerseApp, isFalse);
+      expect(SimklStrings.supportsBrowserOAuth, isFalse);
+    });
   });
 }

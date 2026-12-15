@@ -88,40 +88,96 @@ Future<void> downloadPackageFile(
   String destPath, {
   void Function(int received, int? total)? onProgress,
 }) async {
-  final request = http.Request('GET', Uri.parse(url));
-  final response = await client.send(request);
-
-  if (response.statusCode != 200) {
-    // Drain so the connection can be reused.
-    await response.stream.drain<void>();
-    throw Exception(
-      'Extension download failed (${response.statusCode}) for $url',
-    );
-  }
-
   final dest = File(destPath);
   await dest.parent.create(recursive: true);
+  final temp = destPath.endsWith('.tmp') ? File(destPath) : File('$destPath.tmp');
+  final uri = Uri.parse(url);
 
-  final temp = File('$destPath.tmp');
-  final sink = temp.openWrite();
-  final total = response.contentLength;
-  var received = 0;
-
-  try {
-    if (onProgress == null) {
-      // No progress consumer - addStream is the cheaper path (no per-chunk
-      // Dart-side bookkeeping).
-      await sink.addStream(response.stream);
-    } else {
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
-        received += chunk.length;
+  Future<void> streamToDisk(Stream<List<int>> stream, int? total) async {
+    final sink = temp.openWrite();
+    var received = 0;
+    var lastReportMs = 0;
+    try {
+      if (onProgress == null) {
+        await sink.addStream(stream);
+      } else {
+        await for (final chunk in stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs - lastReportMs >= 80 || (total != null && total > 0 && received >= total)) {
+            lastReportMs = nowMs;
+            onProgress(received, total);
+          }
+        }
         onProgress(received, total);
       }
+      await sink.flush();
+    } finally {
+      await sink.close();
     }
-    await sink.flush();
-  } finally {
-    await sink.close();
+  }
+
+  Future<bool> downloadViaDirectHttpClient() async {
+    final ioClient = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 45)
+      ..autoUncompress = false;
+    try {
+      final req = await ioClient.getUrl(uri).timeout(const Duration(seconds: 15));
+      req.followRedirects = true;
+      req.maxRedirects = 8;
+      req.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+      );
+      req.headers.set(HttpHeaders.acceptHeader, '*/*');
+      final res = await req.close().timeout(const Duration(seconds: 30));
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        throw HttpException('HTTP ${res.statusCode}', uri: uri);
+      }
+      final total = res.contentLength > 0 ? res.contentLength : null;
+      await streamToDisk(res, total);
+      return true;
+    } finally {
+      ioClient.close(force: false);
+    }
+  }
+
+  Object? lastError;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      await downloadViaDirectHttpClient();
+      lastError = null;
+      break;
+    } catch (e) {
+      lastError = e;
+      if (e is HttpException && !e.message.contains('50')) {
+        // Non-5xx HTTP errors (e.g., 404/403) fall through to fallback client once or fail fast.
+        break;
+      }
+    }
+  }
+
+  if (lastError != null) {
+    final request = http.Request('GET', uri);
+    final response = await client.send(request);
+    if (response.statusCode != 200) {
+      await response.stream.drain<void>();
+      throw Exception(
+        'Extension download failed (${response.statusCode}) for $url',
+      );
+    }
+    final total =
+        (response.contentLength != null && response.contentLength! > 0)
+            ? response.contentLength
+            : null;
+    await streamToDisk(response.stream, total);
+  }
+
+  if (temp.path == dest.path) {
+    return;
   }
 
   try {

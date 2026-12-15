@@ -68,7 +68,10 @@ object RuntimeBridge {
     private var extensionManager: AniyomiExtensionManager? = null
     private var initialized = false
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Uncaught RuntimeBridge coroutine error: ${throwable.message}", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private val csPathRegistry = mutableMapOf<String, String>() 
     private val csMetadataRegistry = mutableMapOf<String, ProviderMetadata>() 
     private val aniyomiPathRegistry = mutableMapOf<String, String>() 
@@ -1146,10 +1149,17 @@ object RuntimeBridge {
         return runBlocking {
             val success = PluginManager.loadPlugin(context, file)
             if (success) {
+                val staleKeys = csMetadataRegistry.entries
+                    .filter { it.value.sourcePlugin == path }
+                    .map { it.key }
+                staleKeys.forEach {
+                    csMetadataRegistry.remove(it)
+                    csPathRegistry.remove(it)
+                }
                 val pluginData = PluginManager.getPluginsOnline()
                 var registeredCount = 0
                 APIHolder.apis.forEach { provider ->
-                    if (provider.sourcePlugin == path || provider.sourcePlugin?.endsWith("/${file.name}") == true) {
+                    if (provider.sourcePlugin == path) {
                         val data = pluginData.firstOrNull { it.filePath == provider.sourcePlugin }
                             ?: pluginData.firstOrNull { it.filePath == path }
                         val pluginInstance = PluginManager.plugins[provider.sourcePlugin]
@@ -1500,16 +1510,24 @@ object RuntimeBridge {
     ) {
         val token = parameters?.get("token") as? String
         val sourcePlugin = parameters?.get("sourcePlugin") as? String
-        val extractionJob = kotlinx.coroutines.Job()
+        val extractionJob = kotlinx.coroutines.SupervisorJob()
         if (token != null) activeRequests[token] = extractionJob
+
+        val safeOnLinkFound: (Map<String, Any?>) -> Unit = { item ->
+            try {
+                onLinkFound(item)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Callback error delivering stream item: ${t.message}")
+            }
+        }
 
         try {
             runBlocking(extractionJob + kotlinx.coroutines.Dispatchers.IO) {
                 val provider = resolveCsProvider(apiName, sourcePlugin)
                     ?: throw IllegalArgumentException("Provider '$apiName' not found")
-                
+
                 com.weebverse.runtimehost.cloudstream.CloudStreamSourceMethods(provider)
-                    .loadLinksStream(url, onLinkFound)
+                    .loadLinksStream(url, safeOnLinkFound)
             }
         } catch (e: Throwable) {
             if (e !is kotlinx.coroutines.CancellationException) {
@@ -1519,8 +1537,6 @@ object RuntimeBridge {
         } finally {
             if (token != null) activeRequests.remove(token)
         }
-        
-        System.gc()
     }
 
     @JvmStatic

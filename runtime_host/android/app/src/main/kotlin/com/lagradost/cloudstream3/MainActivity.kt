@@ -35,6 +35,13 @@ val app: Requests by lazy {
     )
 
     val clientBuilder = OkHttpClient.Builder()
+        .dispatcher(
+            okhttp3.Dispatcher().apply {
+                maxRequests = 128
+                maxRequestsPerHost = 16
+            }
+        )
+        .callTimeout(45, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val originalRequest = chain.request()
             val url = originalRequest.url
@@ -189,20 +196,9 @@ val app: Requests by lazy {
             }
         }
 
-    runCatching {
-        val ctx = CloudStreamApp.context ?: MainActivity.context
-        if (ctx != null) {
-            val helper = Injekt.get<eu.kanade.tachiyomi.network.NetworkHelper>()
-            clientBuilder.addInterceptor(
-                eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor(
-                    ctx.applicationContext,
-                    helper.cookieJar,
-                    eu.kanade.tachiyomi.network.NetworkHelper.Companion::defaultUserAgentProvider,
-                )
-            )
-        }
-    }
-
+    // Real CloudStream does not attach a global WebView CloudflareInterceptor to `app`;
+    // plugins that require CF bypass use CloudflareKiller / WebViewResolver explicitly,
+    // avoiding concurrent WebView storms in multi-provider aggregators like StreamPlay.
     val client = clientBuilder.build()
 
     Requests(

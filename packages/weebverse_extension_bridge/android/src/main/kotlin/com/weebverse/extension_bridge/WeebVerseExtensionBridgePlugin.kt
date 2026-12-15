@@ -32,7 +32,10 @@ import java.lang.reflect.InvocationHandler
 class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
 
     private val TAG = "WeebVerseRuntimeBridge"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Uncaught bridge coroutine error: ${throwable.message}", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     private lateinit var runtimeBridgeChannel: MethodChannel
     private lateinit var aniyomiChannel: MethodChannel
@@ -1082,7 +1085,11 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         if (!active.get()) return
                         while (pendingVideos.isNotEmpty()) {
                             val item = pendingVideos.poll() ?: break
-                            try { events?.success(item) } catch (_: Exception) {}
+                            try {
+                                events?.success(item)
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                            }
                         }
                     }
                 }
@@ -1111,25 +1118,20 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 mainHandler.post {
                     while (pendingVideos.isNotEmpty()) {
                         val item = pendingVideos.poll() ?: break
-                        try { events?.success(item) } catch (_: Exception) {}
+                        try {
+                            events?.success(item)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                        }
                     }
-                    events?.endOfStream()
+                    runCatching { events?.endOfStream() }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 active.set(false)
                 throw e
             } catch (e: Throwable) {
                 active.set(false)
-                sendError(result = object : MethodResult {
-                    override fun success(res: Any?) {}
-                    override fun error(code: String, msg: String?, details: Any?) {
-                        events?.error(code, msg, details)
-                    }
-                    override fun notImplemented() {
-                        events?.endOfStream()
-                    }
-                }, methodName = "videoStream", e = e)
-                withContext(Dispatchers.Main) { events?.endOfStream() }
+                emitStreamErrorAndClose(events, "videoStream", e)
             }
         }
     }
@@ -1189,7 +1191,11 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         if (!active.get()) return
                         while (pendingVideos.isNotEmpty()) {
                             val item = pendingVideos.poll() ?: break
-                            try { events?.success(item) } catch (_: Exception) {}
+                            try {
+                                events?.success(item)
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                            }
                         }
                     }
                 }
@@ -1218,26 +1224,40 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 mainHandler.post {
                     while (pendingVideos.isNotEmpty()) {
                         val item = pendingVideos.poll() ?: break
-                        try { events?.success(item) } catch (_: Exception) {}
+                        try {
+                            events?.success(item)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                        }
                     }
-                    events?.endOfStream()
+                    runCatching { events?.endOfStream() }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 active.set(false)
                 throw e
             } catch (e: Throwable) {
                 active.set(false)
-                sendError(result = object : MethodResult {
-                    override fun success(res: Any?) {}
-                    override fun error(code: String, msg: String?, details: Any?) {
-                        events?.error(code, msg, details)
-                    }
-                    override fun notImplemented() {
-                        events?.endOfStream()
-                    }
-                }, methodName = "aniyomiVideoStream", e = e)
-                withContext(Dispatchers.Main) { events?.endOfStream() }
+                emitStreamErrorAndClose(events, "aniyomiVideoStream", e)
             }
+        }
+    }
+
+    private suspend fun emitStreamErrorAndClose(
+        events: MethodEventSink?,
+        methodName: String,
+        e: Throwable,
+    ) {
+        val realError = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
+        val stackTrace = Log.getStackTraceString(e)
+        val errorMessage = realError.message ?: realError.toString()
+        val detailedError = "Method: $methodName\nError: $errorMessage\n$stackTrace"
+
+        Log.e(TAG, detailedError)
+        logToFlutter("ERROR", "BRIDGE", detailedError)
+
+        withContext(Dispatchers.Main) {
+            runCatching { events?.error("BRIDGE_ERROR", errorMessage, detailedError) }
+            runCatching { events?.endOfStream() }
         }
     }
 
@@ -1452,6 +1472,7 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         private fun shouldDelegateToParent(name: String?): Boolean {
             if (name == null) return false
             return name.startsWith("androidx.") ||
+                name.startsWith("com.google.android.material.") ||
                 name.startsWith("android.") ||
                 name.startsWith("java.") ||
                 name.startsWith("javax.") ||

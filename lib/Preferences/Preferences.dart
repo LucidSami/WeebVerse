@@ -187,6 +187,10 @@ class PrefName {
       Pref<int>('malChaptersRead', 0, PrefLocation.PROTECTED);
 
   static const simklToken = Pref('simklToken', '', PrefLocation.PROTECTED);
+  static const simklCustomClientId =
+      Pref('simklCustomClientId', '', PrefLocation.PROTECTED);
+  static const simklCustomClientSecret =
+      Pref('simklCustomClientSecret', '', PrefLocation.PROTECTED);
   static const simklUsername =
       Pref('simklUsername', '', PrefLocation.PROTECTED);
   static const simklAvatar = Pref('simklAvatar', '', PrefLocation.PROTECTED);

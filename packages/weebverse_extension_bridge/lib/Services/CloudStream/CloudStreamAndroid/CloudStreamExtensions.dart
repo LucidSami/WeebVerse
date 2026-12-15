@@ -242,6 +242,116 @@ class CloudStreamExtensions extends Extension {
     setVal('$prefix$rawKeyName', '');
   }
 
+  static const Set<String> _animeOnlyTvTypes = {
+    'ANIME',
+    'ANIMEMOVIE',
+    'OVA',
+    'NSFW',
+  };
+
+  static const Set<String> _movieTvTypes = {
+    'MOVIE',
+    'TVSERIES',
+    'ASIANDRAMA',
+    'CARTOON',
+    'DOCUMENTARY',
+    'LIVE',
+    'OTHERS',
+  };
+
+  /// Deduplicates installed CloudStream providers by `(sourcePlugin, id)` and,
+  /// when a multi-provider `.cs3` (like StreamPlay) registers both Anime and
+  /// Movie/TV providers inside one archive, keeps only the bucket-appropriate
+  /// providers so `StreamPlay-Anime` does not duplicate `StreamPlay` under
+  /// `Installed Movies & TV`.
+  static List<T> filterAndDedupeProvidersForBucket<T extends Source>(
+    List<T> raw,
+    ItemType type,
+  ) {
+    final deduped = <T>[];
+    final seenKeys = <String>{};
+    for (final src in raw) {
+      final pluginKey = (src.sourcePlugin ?? '').trim().toLowerCase();
+      final idKey = (src.id ?? src.name ?? '').trim().toLowerCase();
+      final key = '$pluginKey|$idKey';
+      if (seenKeys.add(key)) {
+        deduped.add(src);
+      }
+    }
+
+    if (type != ItemType.movie && type != ItemType.anime) {
+      return deduped;
+    }
+
+    final byPlugin = <String, List<T>>{};
+    for (final src in deduped) {
+      final pluginKey = (src.sourcePlugin ?? '').trim();
+      if (pluginKey.isNotEmpty) {
+        byPlugin.putIfAbsent(pluginKey, () => []).add(src);
+      }
+    }
+
+    final excludedIds = <int>{};
+    for (final group in byPlugin.values) {
+      if (group.length <= 1) continue;
+
+      bool hasMovieOrTvType(T s) {
+        final types = (s.tvTypes ?? const <String>[])
+            .map((e) => e.trim().toUpperCase())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+        if (types.isEmpty) return true;
+        return types.any(_movieTvTypes.contains);
+      }
+
+      bool isExclusivelyAnime(T s) {
+        final types = (s.tvTypes ?? const <String>[])
+            .map((e) => e.trim().toUpperCase())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+        if (types.isEmpty) return false;
+        return types.every(_animeOnlyTvTypes.contains);
+      }
+
+      bool hasAnimeType(T s) {
+        final types = (s.tvTypes ?? const <String>[])
+            .map((e) => e.trim().toUpperCase())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+        return types.any((t) => t == 'ANIME' || t == 'ANIMEMOVIE' || t == 'OVA');
+      }
+
+      if (type == ItemType.movie) {
+        final anyHasMovieOrTv = group.any((s) => !isExclusivelyAnime(s) && hasMovieOrTvType(s));
+        if (anyHasMovieOrTv) {
+          for (final s in group) {
+            if (isExclusivelyAnime(s)) {
+              excludedIds.add(identityHashCode(s));
+            }
+          }
+        }
+      } else if (type == ItemType.anime) {
+        final anyHasAnime = group.any(hasAnimeType);
+        if (anyHasAnime) {
+          for (final s in group) {
+            final types = (s.tvTypes ?? const <String>[])
+                .map((e) => e.trim().toUpperCase())
+                .where((e) => e.isNotEmpty)
+                .toSet();
+            if (types.isNotEmpty && !hasAnimeType(s)) {
+              excludedIds.add(identityHashCode(s));
+            }
+          }
+        }
+      }
+    }
+
+    if (excludedIds.isEmpty) return deduped;
+    return deduped
+        .where((s) => !excludedIds.contains(identityHashCode(s)))
+        .toList();
+  }
+
   @override
   Future<void> fetchInstalledAnimeExtensions() async {
     await super.fetchInstalledAnimeExtensions();
@@ -335,10 +445,14 @@ class CloudStreamExtensions extends Extension {
         ));
       }
 
-      state(type).installed.value = sources;
+      final filteredSources = filterAndDedupeProvidersForBucket<CSource>(
+        sources.cast<CSource>(),
+        type,
+      );
+      state(type).installed.value = filteredSources;
       final raw = state(type).rawAvailable.value;
       if (raw.isNotEmpty) {
-        state(type).available.value = _filterAvailable(raw, sources);
+        state(type).available.value = _filterAvailable(raw, filteredSources);
         detectUpdates(raw, type);
       }
     } catch (e) {
@@ -540,7 +654,7 @@ class CloudStreamExtensions extends Extension {
         tempFile.path,
         onProgress: (received, total) {
           if (total != null && total > 0) {
-            final fraction = received / total;
+            final fraction = (received / total).clamp(0.0, 1.0);
             if (progressId != null) {
               state(type).installProgress[progressId] = fraction;
             }
@@ -548,6 +662,9 @@ class CloudStreamExtensions extends Extension {
           }
         },
       );
+      if (progressId != null) {
+        state(type).installProgress[progressId] = 1.0;
+      }
 
       if (!await hasZipSignature(tempFile)) {
         try {

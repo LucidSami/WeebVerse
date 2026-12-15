@@ -431,7 +431,7 @@ class SimklQueries implements Queries {
           Simkl.userid = id;
           saveData(PrefName.simklUserId, id);
           try {
-            final stats = await _getJson('/users/$id/stats', requireAuth: true);
+            final stats = await _postJson('/users/$id/stats');
             if (stats is Map<String, dynamic>) {
               final movies = _toInt(
                     (stats['movies'] as Map?)?['completed']?['count'] ??
@@ -711,7 +711,12 @@ class SimklQueries implements Queries {
           ApiCacheManager.instance.get<Map<String, dynamic>>(moviesPageCacheKey);
       if (cached != null) {
         try {
-          return MediaMapWrapper.fromJson(cached).mediaMap;
+          final map = MediaMapWrapper.fromJson(cached).mediaMap;
+          if ((map['trending']?.isNotEmpty ?? false) &&
+              (map['popular']?.isNotEmpty ?? false) &&
+              (map['topRated']?.isNotEmpty ?? false)) {
+            return map;
+          }
         } catch (_) {}
       }
     }
@@ -728,17 +733,19 @@ class SimklQueries implements Queries {
         _getJson('/movies/trending/week?extended=overview&limit=25&client_id=${SimklStrings.clientId}')
             .then((d) => out['trending'] = _parseList(d, forceSimklType: 'movies'))
             .catchError((_) => <Media>[]),
-        _getJson('/movies/best/all?extended=overview&type=popular&limit=25&client_id=${SimklStrings.clientId}')
+        _getJson('/movies/genres/all/all-types/all-countries/all-years/popular-this-month?page=1&limit=25&client_id=${SimklStrings.clientId}')
             .then((d) => out['popular'] = _parseList(d, forceSimklType: 'movies'))
             .catchError((_) => <Media>[]),
-        _getJson('/movies/best/all?extended=overview&type=voted&limit=25&client_id=${SimklStrings.clientId}')
+        _getJson('/movies/genres/all/all-types/all-countries/all-years/rank?page=1&limit=25&client_id=${SimklStrings.clientId}')
             .then((d) => out['topRated'] = _parseList(d, forceSimklType: 'movies'))
             .catchError((_) => <Media>[]),
-        _getJson('/movies/genres/action/all-types/all-countries/all-years/popular-this-week?limit=20&client_id=${SimklStrings.clientId}')
+        _getJson('/movies/genres/action/all-types/all-countries/all-years/popular-this-week?page=1&limit=20&client_id=${SimklStrings.clientId}')
             .then((d) => out['action'] = _parseList(d, forceSimklType: 'movies'))
             .catchError((_) => <Media>[]),
       ]);
-      if (out.values.any((l) => l.isNotEmpty)) {
+      if ((out['trending']?.isNotEmpty ?? false) &&
+          (out['popular']?.isNotEmpty ?? false) &&
+          (out['topRated']?.isNotEmpty ?? false)) {
         ApiCacheManager.instance.set(
           moviesPageCacheKey,
           MediaMapWrapper(mediaMap: out).toJson(),
@@ -755,11 +762,12 @@ class SimklQueries implements Queries {
     try {
       final path = switch (filter) {
         'POPULAR' =>
-          '/movies/best/all?extended=overview&type=popular&page=$page&limit=25&client_id=${SimklStrings.clientId}',
+          '/movies/genres/all/all-types/all-countries/all-years/popular-this-month?page=$page&limit=25&client_id=${SimklStrings.clientId}',
         'TOP_RATED' =>
-          '/movies/best/all?extended=overview&type=voted&page=$page&limit=25&client_id=${SimklStrings.clientId}',
-        _ =>
-          '/movies/trending/week?extended=overview&page=$page&limit=25&client_id=${SimklStrings.clientId}',
+          '/movies/genres/all/all-types/all-countries/all-years/rank?page=$page&limit=25&client_id=${SimklStrings.clientId}',
+        _ => page <= 1
+            ? '/movies/trending/week?extended=overview&limit=25&client_id=${SimklStrings.clientId}'
+            : '/movies/genres/all/all-types/all-countries/all-years/popular-this-week?page=$page&limit=25&client_id=${SimklStrings.clientId}',
       };
       final data = await _getJson(path);
       return _parseList(data, forceSimklType: 'movies');
@@ -775,7 +783,12 @@ class SimklQueries implements Queries {
           ApiCacheManager.instance.get<Map<String, dynamic>>(seriesPageCacheKey);
       if (cached != null) {
         try {
-          return MediaMapWrapper.fromJson(cached).mediaMap;
+          final map = MediaMapWrapper.fromJson(cached).mediaMap;
+          if ((map['trending']?.isNotEmpty ?? false) &&
+              (map['popular']?.isNotEmpty ?? false) &&
+              (map['topRated']?.isNotEmpty ?? false)) {
+            return map;
+          }
         } catch (_) {}
       }
     }
@@ -792,17 +805,19 @@ class SimklQueries implements Queries {
         _getJson('/tv/trending/week?extended=overview&limit=25&client_id=${SimklStrings.clientId}')
             .then((d) => out['trending'] = _parseList(d, forceSimklType: 'shows'))
             .catchError((_) => <Media>[]),
-        _getJson('/tv/best/all?extended=overview&type=popular&limit=25&client_id=${SimklStrings.clientId}')
+        _getJson('/tv/genres/all/all-types/all-countries/all-years/popular-this-month?page=1&limit=25&client_id=${SimklStrings.clientId}')
             .then((d) => out['popular'] = _parseList(d, forceSimklType: 'shows'))
             .catchError((_) => <Media>[]),
-        _getJson('/tv/best/all?extended=overview&type=voted&limit=25&client_id=${SimklStrings.clientId}')
+        _getJson('/tv/genres/all/all-types/all-countries/all-years/rank?page=1&limit=25&client_id=${SimklStrings.clientId}')
             .then((d) => out['topRated'] = _parseList(d, forceSimklType: 'shows'))
             .catchError((_) => <Media>[]),
         _getJson('/tv/airing?date=today&limit=25&client_id=${SimklStrings.clientId}')
             .then((d) => out['airing'] = _parseList(d, forceSimklType: 'shows'))
             .catchError((_) => <Media>[]),
       ]);
-      if (out.values.any((l) => l.isNotEmpty)) {
+      if ((out['trending']?.isNotEmpty ?? false) &&
+          (out['popular']?.isNotEmpty ?? false) &&
+          (out['topRated']?.isNotEmpty ?? false)) {
         ApiCacheManager.instance.set(
           seriesPageCacheKey,
           MediaMapWrapper(mediaMap: out).toJson(),
@@ -818,12 +833,15 @@ class SimklQueries implements Queries {
   Future<List<Media>> loadSeriesFilter(String filter, {int page = 1}) async {
     try {
       final path = switch (filter) {
+        'POPULAR' =>
+          '/tv/genres/all/all-types/all-countries/all-years/popular-this-month?page=$page&limit=25&client_id=${SimklStrings.clientId}',
         'AIRING' =>
           '/tv/airing?date=today&page=$page&limit=25&client_id=${SimklStrings.clientId}',
         'TOP_RATED' =>
-          '/tv/best/all?extended=overview&type=voted&page=$page&limit=25&client_id=${SimklStrings.clientId}',
-        _ =>
-          '/tv/trending/week?extended=overview&page=$page&limit=25&client_id=${SimklStrings.clientId}',
+          '/tv/genres/all/all-types/all-countries/all-years/rank?page=$page&limit=25&client_id=${SimklStrings.clientId}',
+        _ => page <= 1
+            ? '/tv/trending/week?extended=overview&limit=25&client_id=${SimklStrings.clientId}'
+            : '/tv/genres/all/all-types/all-countries/all-years/popular-this-week?page=$page&limit=25&client_id=${SimklStrings.clientId}',
       };
       final data = await _getJson(path);
       return _parseList(data, forceSimklType: 'shows');

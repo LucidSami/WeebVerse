@@ -98,13 +98,18 @@ abstract class BaseMediaScreen extends GetxController {
   }
 
   Future<void> scrollListener() async {
+    if (!scrollController.hasClients) return;
     var scroll = scrollController.position;
-    if (scroll.pixels >= scroll.maxScrollExtent - 50 && loadMore.value) {
+    if (initialLoad &&
+        running.value &&
+        scroll.maxScrollExtent > 0 &&
+        scroll.pixels >= scroll.maxScrollExtent - 50 &&
+        loadMore.value) {
       loadMore.value = false;
       if (canLoadMore.value) {
         await loadNextPage();
-      } else {
-        snackString('DAMN! YOU TRULY ARE JOBLESS\nYOU REACHED THE END');
+      } else if (page > 1) {
+        snackString('End of list reached');
       }
     }
     scrollToTop.value = _canScroll();

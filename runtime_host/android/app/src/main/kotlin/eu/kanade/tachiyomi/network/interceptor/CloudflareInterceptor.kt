@@ -93,6 +93,16 @@ class CloudflareInterceptor(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?): String? {
+        webViewSolveLock.lock()
+        try {
+            return resolveWithWebViewLocked(originalRequest, oldCookie)
+        } finally {
+            webViewSolveLock.unlock()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun resolveWithWebViewLocked(originalRequest: Request, oldCookie: Cookie?): String? {
         val latch = CountDownLatch(1)
         var webview: WebView? = null
         var challengeFound = false
@@ -107,121 +117,135 @@ class CloudflareInterceptor(
             ?: defaultUserAgentProvider()
 
         executor.execute {
-            val webViewContext = activity ?: context
-            val wv = WebView(webViewContext).apply {
-                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                with(settings) {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    databaseEnabled = true
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                    setSupportMultipleWindows(true)
-                    setSupportZoom(true)
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        safeBrowsingEnabled = false
+            try {
+                val webViewContext = activity ?: context
+                val wv = WebView(webViewContext).apply {
+                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    with(settings) {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+                        setSupportMultipleWindows(true)
+                        setSupportZoom(true)
+                        builtInZoomControls = true
+                        displayZoomControls = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            safeBrowsingEnabled = false
+                        }
                     }
+                    try {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                    } catch (_: Throwable) {}
+                    settings.userAgentString = usedUa
                 }
-                try {
-                    val cm = android.webkit.CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
-                } catch (_: Throwable) {}
-                settings.userAgentString = usedUa
-            }
-            webview = wv
+                webview = wv
 
-            if (activity != null) {
-                (activity.window.decorView as ViewGroup).addView(wv, ViewGroup.LayoutParams(1, 1))
-            }
+                if (activity != null) {
+                    (activity.window.decorView as ViewGroup).addView(wv, ViewGroup.LayoutParams(1, 1))
+                }
 
-            wv.addJavascriptInterface(
-                object {
-                    @Suppress("unused")
-                    @JavascriptInterface
-                    fun interactiveDetected() {
-                        latch.countDown()
-                    }
-                },
-                "weebverse",
-            )
-
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
-                    fun isCloudFlareBypassed(): Boolean {
-                        val urlCookie = cookieManager.get(origRequestUrl.toHttpUrl())
-                            .firstOrNull { it.name == "cf_clearance" }
-                        val hostCookie = cookieManager.get(hostOrigin.toHttpUrl())
-                            .firstOrNull { it.name == "cf_clearance" }
-                        val found = urlCookie ?: hostCookie
-                        return found != null && found != oldCookie
-                    }
-
-                    if (isCloudFlareBypassed()) {
-                        cloudflareBypassed = true
-                        latch.countDown()
-                    }
-
-                    if (url == origRequestUrl || url == hostOrigin || url == "$hostOrigin/") {
-                        if (!challengeFound) {
+                wv.addJavascriptInterface(
+                    object {
+                        @Suppress("unused")
+                        @JavascriptInterface
+                        fun interactiveDetected() {
                             latch.countDown()
-                        } else {
-                            view.evaluateJavascript(
-                                """
-                                    addEventListener("message", ({data}) => {
-                                        if (data?.source === "cloudflare-challenge" && data?.event === "interactiveBegin") {
-                                            weebverse.interactiveDetected();
-                                        }
-                                    })
-                                """.trimIndent(),
-                                null,
-                            )
+                        }
+                    },
+                    "weebverse",
+                )
+
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        try {
+                            fun isCloudFlareBypassed(): Boolean {
+                                val urlCookie = cookieManager.get(origRequestUrl.toHttpUrl())
+                                    .firstOrNull { it.name == "cf_clearance" }
+                                val hostCookie = cookieManager.get(hostOrigin.toHttpUrl())
+                                    .firstOrNull { it.name == "cf_clearance" }
+                                val found = urlCookie ?: hostCookie
+                                return found != null && found != oldCookie
+                            }
+
+                            if (isCloudFlareBypassed()) {
+                                cloudflareBypassed = true
+                                latch.countDown()
+                            }
+
+                            if (url == origRequestUrl || url == hostOrigin || url == "$hostOrigin/") {
+                                if (!challengeFound) {
+                                    latch.countDown()
+                                } else {
+                                    view.evaluateJavascript(
+                                        """
+                                            addEventListener("message", ({data}) => {
+                                                if (data?.source === "cloudflare-challenge" && data?.event === "interactiveBegin") {
+                                                    weebverse.interactiveDetected();
+                                                }
+                                            })
+                                        """.trimIndent(),
+                                        null,
+                                    )
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?,
+                    ) {
+                        try {
+                            if (request?.isForMainFrame == true) {
+                                val respHeaders = errorResponse?.responseHeaders
+                                val hasMitigated = respHeaders?.entries?.any {
+                                    it.key.equals("cf-mitigated", ignoreCase = true) &&
+                                        it.value.equals("challenge", ignoreCase = true)
+                                } == true
+                                val hasCfRay = respHeaders?.entries?.any {
+                                    it.key.equals("cf-ray", ignoreCase = true)
+                                } == true
+                                val status = errorResponse?.statusCode ?: 0
+                                if (hasMitigated || ((status == 403 || status == 503) && hasCfRay)) {
+                                    challengeFound = true
+                                } else {
+                                    latch.countDown()
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            latch.countDown()
                         }
                     }
                 }
 
-                override fun onReceivedHttpError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    errorResponse: WebResourceResponse?,
-                ) {
-                    if (request?.isForMainFrame == true) {
-                        val respHeaders = errorResponse?.responseHeaders
-                        val hasMitigated = respHeaders?.entries?.any {
-                            it.key.equals("cf-mitigated", ignoreCase = true) &&
-                                it.value.equals("challenge", ignoreCase = true)
-                        } == true
-                        val hasCfRay = respHeaders?.entries?.any {
-                            it.key.equals("cf-ray", ignoreCase = true)
-                        } == true
-                        val status = errorResponse?.statusCode ?: 0
-                        if (hasMitigated || ((status == 403 || status == 503) && hasCfRay)) {
-                            challengeFound = true
-                        } else {
-                            latch.countDown()
-                        }
-                    }
-                }
+                wv.loadUrl(origRequestUrl, headers)
+            } catch (_: Throwable) {
+                latch.countDown()
             }
-
-            wv.loadUrl(origRequestUrl, headers)
         }
 
         latch.await(15, TimeUnit.SECONDS)
 
         executor.execute {
-            webview?.let { wv ->
-                wv.stopLoading()
-                if (activity != null) {
-                    try {
-                        (activity.window.decorView as ViewGroup).removeView(wv)
-                    } catch (_: Throwable) {}
+            try {
+                webview?.let { wv ->
+                    wv.stopLoading()
+                    if (activity != null) {
+                        try {
+                            (activity.window.decorView as ViewGroup).removeView(wv)
+                        } catch (_: Throwable) {}
+                    }
+                    wv.destroy()
                 }
-                wv.destroy()
-            }
+            } catch (_: Throwable) {}
         }
 
         if (!cloudflareBypassed) {
@@ -239,6 +263,7 @@ class CloudflareInterceptor(
     companion object {
         private val SERVER_CHECK = arrayOf("cloudflare-nginx", "cloudflare")
         private val COOKIE_NAMES = listOf("cf_clearance")
+        private val webViewSolveLock = java.util.concurrent.locks.ReentrantLock()
     }
 
     private class CloudflareBypassException : Exception()

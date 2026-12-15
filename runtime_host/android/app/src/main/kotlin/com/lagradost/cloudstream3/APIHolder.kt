@@ -30,7 +30,12 @@ object APIHolder {
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false).build()
 
     fun addPluginMapping(provider: MainAPI) {
-        if (!apis.contains(provider)) {
+        synchronized(apis) {
+            apis.removeAll { existing ->
+                existing === provider ||
+                    (existing.sourcePlugin == provider.sourcePlugin &&
+                        existing.name.equals(provider.name, ignoreCase = true))
+            }
             apis.add(provider)
         }
     }

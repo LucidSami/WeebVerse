@@ -141,7 +141,9 @@ jobs:
 
       - name: Build Android Split-ABI Release APKs
         run: |
-          flutter build apk --release --split-per-abi --split-debug-info=build/app/outputs/symbols
+          flutter build apk --release --split-per-abi --split-debug-info=build/app/outputs/symbols \
+            --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
+            --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk WeebVerse-Android-arm64-v8a.apk
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk WeebVerse-Android-armeabi-v7a.apk
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk WeebVerse-Android-x86_64.apk
@@ -164,7 +166,9 @@ jobs:
 
       - name: Build Android Universal Release APK
         run: |
-          flutter build apk --release --split-debug-info=build/app/outputs/symbols
+          flutter build apk --release --split-debug-info=build/app/outputs/symbols \
+            --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
+            --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
           cp build/app/outputs/flutter-apk/app-release.apk WeebVerse-Android-universal.apk
 
       - name: Upload Android Artifacts
@@ -233,7 +237,10 @@ jobs:
         run: flutter pub get
 
       - name: Build Linux Desktop Release
-        run: flutter build linux --release
+        run: |
+          flutter build linux --release \
+            --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
+            --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
 
       - name: Download Built-In Desktop Runtime Plugins
         uses: actions/download-artifact@v4
@@ -342,7 +349,11 @@ jobs:
         run: flutter pub get
 
       - name: Build Windows Desktop Release
-        run: flutter build windows --release
+        shell: pwsh
+        run: |
+          flutter build windows --release `
+            "--dart-define=SIMKL_CLIENT_ID=${{ secrets.SIMKL_CLIENT_ID }}" `
+            "--dart-define=SIMKL_CLIENT_SECRET=${{ secrets.SIMKL_CLIENT_SECRET }}"
 
       - name: Download Built-In Desktop Runtime Plugins
         uses: actions/download-artifact@v4
@@ -498,7 +509,10 @@ jobs:
           cd ..
 
       - name: Build iOS Release (No Codesign)
-        run: flutter build ios --release --no-codesign
+        run: |
+          flutter build ios --release --no-codesign \
+            --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
+            --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
 
       - name: Package iOS Runner
         run: |
@@ -606,7 +620,10 @@ jobs:
           cd ..
 
       - name: Build macOS Release
-        run: flutter build macos --release
+        run: |
+          flutter build macos --release \
+            --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
+            --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
 
       - name: Download Built-In macOS Runtime Plugins
         uses: actions/download-artifact@v4
