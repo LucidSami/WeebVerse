@@ -56,8 +56,10 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
     
     private var currentVideoStreamToken: String? = null
     private var currentVideoStreamUrl: String? = null
+    private var currentVideoStreamActive: java.util.concurrent.atomic.AtomicBoolean? = null
     private var currentAniyomiVideoStreamToken: String? = null
     private var currentAniyomiVideoStreamUrl: String? = null
+    private var currentAniyomiVideoStreamActive: java.util.concurrent.atomic.AtomicBoolean? = null
     private var isDevLoad: Boolean = false
     private var pluginBinding: FlutterPlugin.FlutterPluginBinding? = null
     private var loadedApkLength: Long = 0L
@@ -116,6 +118,8 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 val oldToken = currentVideoStreamToken
                 currentVideoStreamToken = null
                 currentVideoStreamUrl = null
+                currentVideoStreamActive?.set(false)
+                currentVideoStreamActive = null
                 videoStreamJob?.cancel()
                 videoStreamJob = null
                 if (oldToken != null) {
@@ -162,6 +166,8 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 val oldToken = currentAniyomiVideoStreamToken
                 currentAniyomiVideoStreamToken = null
                 currentAniyomiVideoStreamUrl = null
+                currentAniyomiVideoStreamActive?.set(false)
+                currentAniyomiVideoStreamActive = null
                 aniyomiVideoStreamJob?.cancel()
                 aniyomiVideoStreamJob = null
                 if (oldToken != null) {
@@ -1097,11 +1103,13 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 try { call("cancelRequest", previousToken) } catch (_: Throwable) {}
             }
         }
+        currentVideoStreamActive?.set(false)
         videoStreamJob?.cancel()
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        currentVideoStreamActive = active
         videoStreamJob = scope.launch {
             currentVideoStreamToken = sessionToken
             currentVideoStreamUrl = url
-            val active = java.util.concurrent.atomic.AtomicBoolean(true)
             val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             try {
                 if (!ensureBridgeLoaded()) {
@@ -1203,11 +1211,13 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 try { call("cancelRequest", previousToken) } catch (_: Throwable) {}
             }
         }
+        currentAniyomiVideoStreamActive?.set(false)
         aniyomiVideoStreamJob?.cancel()
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
+        currentAniyomiVideoStreamActive = active
         aniyomiVideoStreamJob = scope.launch {
             currentAniyomiVideoStreamToken = sessionToken
             currentAniyomiVideoStreamUrl = url
-            val active = java.util.concurrent.atomic.AtomicBoolean(true)
             val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             try {
                 if (!ensureBridgeLoaded()) {
@@ -1508,6 +1518,7 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
 
         private fun shouldDelegateToParent(name: String?): Boolean {
             if (name == null) return false
+            if (name.startsWith("androidx.compose.")) return false
             return name.startsWith("androidx.") ||
                 name.startsWith("com.google.android.material.") ||
                 name.startsWith("android.") ||

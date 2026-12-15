@@ -895,6 +895,12 @@ class MediaPlayerState extends State<MediaPlayer>
 
   Widget _buildEpisodeList() {
     var episodeList = widget.media.anime?.episodes ?? {};
+    if (episodeList.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(16.0),
+        child: Center(child: Text("No episodes available")),
+      );
+    }
     var (chunk, initChunkIndex) = buildChunks(
       context,
       episodeList,
@@ -919,10 +925,14 @@ class MediaPlayerState extends State<MediaPlayer>
             var reversed = reverse.value
                 ? chunk.map((element) => element.reversed.toList()).toList()
                 : chunk;
+            if (reversed.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            final safeIdx = selectedChunkIndex.value.clamp(0, reversed.length - 1);
             return EpisodeAdaptor(
               type: viewType.value,
               source: widget.source,
-              episodeList: reversed[selectedChunkIndex.value],
+              episodeList: reversed[safeIdx],
               mediaData: widget.media,
               onEpisodeClick: () => Get.back(),
             );

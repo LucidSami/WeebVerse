@@ -128,6 +128,9 @@ class AnimeWatchScreenState extends BaseWatchScreen<AnimeWatchScreen> {
                         : chunks;
                     final safeIndex = _selectedChunkIndex.value
                         .clamp(0, reversed.isEmpty ? 0 : reversed.length - 1);
+                    if (reversed.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
                     return EpisodeAdaptor(
                       type: _viewModel.viewType.value,
                       source: _viewModel.source.value!,
@@ -151,20 +154,31 @@ class AnimeWatchScreenState extends BaseWatchScreen<AnimeWatchScreen> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-            child: Obx(
-              () => Text(
-                widget.mediaData.isSimklMovie
-                    ? 'Watch Movie'
-                    : getString.episode(_viewModel.episodeList.value?.length ?? 1),
-                style: const TextStyle(
-                  fontFamily: 'Poppins',
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                ),
-                overflow: TextOverflow.ellipsis,
-                maxLines: 1,
-              ),
-            ),
+            child: widget.mediaData.isSimklMovie
+                ? const Text(
+                    'Watch Movie',
+                    style: TextStyle(
+                      fontFamily: 'Poppins',
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                  )
+                : Obx(
+                    () => Text(
+                      getString.episode(
+                        _viewModel.episodeList.value?.length ?? 1,
+                      ),
+                      style: const TextStyle(
+                        fontFamily: 'Poppins',
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ),
           ),
           IconButton(
             onPressed: () => _viewModel.settingsDialog(context, mediaData),
@@ -183,6 +197,9 @@ class AnimeWatchScreenState extends BaseWatchScreen<AnimeWatchScreen> {
     return Obx(() {
       final seasons = _viewModel.sortedSeasons;
       final current = _viewModel.selectedSeason.value;
+      if (seasons.isEmpty) {
+        return const SizedBox.shrink();
+      }
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
         child: Container(

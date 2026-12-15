@@ -214,9 +214,6 @@ class _ReaderControllerState extends State<ReaderController> {
             pages.length > 1)
           Obx(
             () {
-              if (pages.length <= 1) {
-                return const SizedBox.shrink();
-              }
               final int totalPages = pages.length;
               final double maxPage = totalPages.toDouble();
               final double clampedValue = widget.reader.currentPage.value

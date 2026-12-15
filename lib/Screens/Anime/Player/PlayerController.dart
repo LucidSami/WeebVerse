@@ -222,10 +222,11 @@ class _PlayerControllerState extends State<PlayerController> {
       if (episodeAboutToEnd) {
         widget.player.updateProgress();
       }
-      if (episodeAboutToEnd && tryPreLoading) {
+      if (episodeAboutToEnd && tryPreLoading && !media.isSimklMovie) {
         tryPreLoading = false;
-        final episodeList = media.anime!.episodes;
-        final nextEpisode = episodeList!.values.firstWhereOrNull(
+        final episodeList = media.anime?.episodes;
+        if (episodeList == null || episodeList.isEmpty) return;
+        final nextEpisode = episodeList.values.firstWhereOrNull(
           (e) =>
               e.episodeNumber.toDouble() >
               currentEpisode.episodeNumber.toDouble(),
@@ -237,9 +238,10 @@ class _PlayerControllerState extends State<PlayerController> {
     _completedSub = controller.isCompleted.listen((completed) {
       if (!completed) return;
       widget.player.updateProgress(force: true);
-      if (settings.autoPlay != true) return;
-      final episodeList = media.anime!.episodes;
-      final nextEpisode = episodeList!.values.firstWhereOrNull(
+      if (settings.autoPlay != true || media.isSimklMovie) return;
+      final episodeList = media.anime?.episodes;
+      if (episodeList == null || episodeList.isEmpty) return;
+      final nextEpisode = episodeList.values.firstWhereOrNull(
         (e) =>
             e.episodeNumber.toDouble() >
             currentEpisode.episodeNumber.toDouble(),
@@ -538,7 +540,13 @@ class _PlayerControllerState extends State<PlayerController> {
                 Container(
                   alignment: Alignment.topLeft,
                   child: Text(
-                    "Episode ${currentEpisode.episodeNumber}: ${currentEpisode.name ?? currentEpisode.episodeNumber}",
+                    media.isSimklMovie
+                        ? media.mainName()
+                        : media.isSimklShow &&
+                                (currentEpisode.season?.trim().isNotEmpty ??
+                                    false)
+                            ? "S${currentEpisode.season} E${currentEpisode.episodeNumber}: ${currentEpisode.name ?? currentEpisode.episodeNumber}"
+                            : "Episode ${currentEpisode.episodeNumber}: ${currentEpisode.name ?? currentEpisode.episodeNumber}",
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 14,
@@ -565,11 +573,13 @@ class _PlayerControllerState extends State<PlayerController> {
             );
           }),
         ),
-        _buildControlButton(
-          icon: Icons.video_collection_rounded,
-          onPressed: () => showEpisodes.value = !showEpisodes.value,
-        ),
-        const SizedBox(width: 24),
+        if (!media.isSimklMovie) ...[
+          _buildControlButton(
+            icon: Icons.video_collection_rounded,
+            onPressed: () => showEpisodes.value = !showEpisodes.value,
+          ),
+          const SizedBox(width: 24),
+        ],
         _buildControlButton(
           icon: Icons.slow_motion_video_rounded,
           onPressed: () => _playBackSpeedDialog(),
@@ -640,10 +650,9 @@ class _PlayerControllerState extends State<PlayerController> {
           icon: Icons.audiotrack_rounded,
           onPressed: () => _audioDialog(),
         ),
-        if (_torrentAddon != null)
+        if (_torrentAddon case final addon?)
           Obx(() {
-            final addon = _torrentAddon;
-            if (addon == null || addon.activeTorrentFiles.length <= 1) {
+            if (addon.activeTorrentFiles.length <= 1) {
               return const SizedBox.shrink();
             }
             return Row(
@@ -684,12 +693,13 @@ class _PlayerControllerState extends State<PlayerController> {
   }
 
   Widget _buildCenterControls() {
-    var episodeList = media.anime!.episodes!.values.toList();
-    var index = episodeList.indexOf(currentEpisode);
+    final episodeList = media.isSimklMovie
+        ? const <DEpisode>[]
+        : (media.anime?.episodes?.values.toList() ?? const <DEpisode>[]);
+    final index = episodeList.indexOf(currentEpisode);
 
-    bool hasNextEpisode = index + 1 < episodeList.length;
-
-    bool hasPreviousEpisode = index - 1 >= 0;
+    final bool hasNextEpisode = index >= 0 && index + 1 < episodeList.length;
+    final bool hasPreviousEpisode = index > 0;
     return Positioned.fill(
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,

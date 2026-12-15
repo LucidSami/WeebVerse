@@ -56,7 +56,10 @@ class ContinueCard extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.all(16.0),
                   child: Text(
-                    'Continue : Episode ${episode!.episodeNumber} \n ${episode!.name}',
+                    mediaData.isSimklShow &&
+                            (episode!.season?.trim().isNotEmpty ?? false)
+                        ? 'Continue : S${episode!.season} E${episode!.episodeNumber} \n ${episode!.name ?? ''}'
+                        : 'Continue : Episode ${episode!.episodeNumber} \n ${episode!.name ?? ''}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
@@ -73,7 +76,7 @@ class ContinueCard extends StatelessWidget {
                 child: handleProgress(
                   context: context,
                   mediaId: mediaData.id,
-                  ep: episode!.episodeNumber,
+                  ep: mediaData.episodeProgressKey(episode!),
                   width: double.infinity,
                 ),
               ),

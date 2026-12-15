@@ -654,14 +654,15 @@ void onEpisodeClick(
   }
 
   onTapCallback?.call();
-  navigateToPage(
-    context,
-    MediaPlayer(
-      media: mediaData,
-      index: index,
-      videos: videos,
-      currentEpisode: episode,
-      source: source,
+  navigator.push(
+    MaterialPageRoute(
+      builder: (_) => MediaPlayer(
+        media: mediaData,
+        index: index,
+        videos: videos,
+        currentEpisode: episode,
+        source: source,
+      ),
     ),
   );
 }
@@ -1068,18 +1069,22 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
       selected.title ?? selected.quality,
     );
     final videosSnapshot = List<Video>.from(_videos);
+    final navigator = Navigator.of(context);
     Future.microtask(() {
       if (!mounted) return;
-      Navigator.pop(context);
+      if (navigator.canPop()) {
+        navigator.pop();
+      }
       widget.onTapCallback?.call();
-      navigateToPage(
-        context,
-        MediaPlayer(
-          media: widget.mediaData,
-          index: index,
-          videos: videosSnapshot,
-          currentEpisode: widget.episode,
-          source: widget.source,
+      navigator.push(
+        MaterialPageRoute(
+          builder: (_) => MediaPlayer(
+            media: widget.mediaData,
+            index: index,
+            videos: videosSnapshot,
+            currentEpisode: widget.episode,
+            source: widget.source,
+          ),
         ),
       );
     });

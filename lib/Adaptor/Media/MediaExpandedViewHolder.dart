@@ -1,6 +1,5 @@
 import 'package:weebverse/DataClass/Media.dart';
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
 
 import '../../Widgets/CachedNetworkImage.dart';
 import 'Widgets/MediaCountdownPill.dart';
@@ -27,7 +26,7 @@ class MediaExpandedViewHolder extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Obx(() => _buildCoverImage(context)),
+          _buildCoverImage(context),
           if (isLarge && mediaInfo.relation != null) _buildRelationRow(theme),
           const SizedBox(height: 8),
           _buildMediaTitle(),

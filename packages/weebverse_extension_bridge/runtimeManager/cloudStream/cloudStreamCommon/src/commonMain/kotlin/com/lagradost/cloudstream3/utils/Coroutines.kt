@@ -6,16 +6,18 @@ import kotlinx.coroutines.*
 import java.util.Collections.synchronizedList
 
 object Coroutines {
+    private val safeHandler = CoroutineExceptionHandler { _, t -> logError(t) }
+
     fun <T> T.main(work: suspend ((T) -> Unit)): Job {
         val value = this
-        return CoroutineScope(Dispatchers.Main).launchSafe {
+        return CoroutineScope(SupervisorJob() + Dispatchers.Main + safeHandler).launchSafe {
             work(value)
         }
     }
 
     fun <T> T.ioSafe(work: suspend (CoroutineScope.(T) -> Unit)): Job {
         val value = this
-        return CoroutineScope(Dispatchers.IO).launchSafe {
+        return CoroutineScope(SupervisorJob() + Dispatchers.IO + safeHandler).launchSafe {
             work(value)
         }
     }
@@ -48,8 +50,12 @@ object Coroutines {
     }
 
     fun runOnMainThread(work: (() -> Unit)) {
-        CoroutineScope(Dispatchers.Main).launch {
-            work()
+        CoroutineScope(SupervisorJob() + Dispatchers.Main + safeHandler).launch {
+            try {
+                work()
+            } catch (t: Throwable) {
+                logError(t)
+            }
         }
     }
 

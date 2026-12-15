@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@layout/design_*,@layout/mtrl_*,@layout/abc_*,@drawable/design_*,@drawable/mtrl_*,@drawable/abc_*,@style/Widget_MaterialComponents_*,@style/Theme_MaterialComponents_*,@style/ThemeOverlay_MaterialComponents_*,@style/Theme_AppCompat_*,@id/design_bottom_sheet,@id/touch_outside,@id/coordinator,@id/container" />

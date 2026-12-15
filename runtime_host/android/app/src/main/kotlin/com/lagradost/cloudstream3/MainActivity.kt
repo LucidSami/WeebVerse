@@ -246,28 +246,36 @@ object CommonActivity {
 
     fun showToast(message: String?, duration: Int? = null) {
         val act = activity
-        if (act != null) {
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
             act.runOnUiThread {
-                android.widget.Toast.makeText(act, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(act, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             val ctx = com.lagradost.cloudstream3.CloudStreamApp.context ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
     fun showToast(message: Int, duration: Int? = null) {
         val act = activity
-        if (act != null) {
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
             act.runOnUiThread {
-                android.widget.Toast.makeText(act, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(act, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             val ctx = com.lagradost.cloudstream3.CloudStreamApp.context ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -275,42 +283,54 @@ object CommonActivity {
     fun showToast(message: UiText?, duration: Int? = null) {
         val act = activity
         if (message == null) return
-        if (act != null) {
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
             act.runOnUiThread {
-                android.widget.Toast.makeText(act, message.asString(act), duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(act, message.asString(act), duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             val ctx = com.lagradost.cloudstream3.CloudStreamApp.context ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(ctx, message.asString(ctx), duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(ctx, message.asString(ctx), duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
     fun showToast(act: android.app.Activity?, message: String?, duration: Int? = null) {
         val a = act ?: activity
-        if (a != null) {
+        if (a != null && !a.isFinishing && !a.isDestroyed) {
             a.runOnUiThread {
-                android.widget.Toast.makeText(a, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(a, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             val ctx = com.lagradost.cloudstream3.CloudStreamApp.context ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
     fun showToast(act: android.app.Activity?, message: Int, duration: Int? = null) {
         val a = act ?: activity
-        if (a != null) {
+        if (a != null && !a.isFinishing && !a.isDestroyed) {
             a.runOnUiThread {
-                android.widget.Toast.makeText(a, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(a, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             val ctx = com.lagradost.cloudstream3.CloudStreamApp.context ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                runCatching {
+                    android.widget.Toast.makeText(ctx, message, duration ?: android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

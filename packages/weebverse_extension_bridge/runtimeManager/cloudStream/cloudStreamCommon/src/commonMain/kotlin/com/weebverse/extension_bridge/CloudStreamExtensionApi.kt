@@ -142,7 +142,7 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
             else -> return gson.toJson(mapOf("url" to null))
         }
         val prov = provider(sourceId)
-        val url = if (prov.supportedSyncNames.contains(mappedSync) || prov.supportedSyncNames.isEmpty()) {
+        val url = if (prov.supportedSyncNames.contains(mappedSync)) {
             runCatching { prov.getLoadUrl(mappedSync, id) }.getOrNull()
         } else {
             null

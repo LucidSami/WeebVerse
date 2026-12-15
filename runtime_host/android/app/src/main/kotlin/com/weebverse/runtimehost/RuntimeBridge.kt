@@ -712,11 +712,14 @@ object RuntimeBridge {
         parameters: Map<String, Any?>? = null,
     ) {
         val token = parameters?.get("token") as? String
-        val extractionJob = Job()
+        val extractionJob = kotlinx.coroutines.SupervisorJob()
         if (token != null) activeRequests[token] = extractionJob
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            Log.w(TAG, "Isolated aniyomi stream coroutine error: ${t.message}", t)
+        }
 
         try {
-            runBlocking(extractionJob + Dispatchers.IO) {
+            runBlocking(extractionJob + Dispatchers.IO + handler) {
                 val m = media(context, sourceId, true)
                 m.parameters = parameters
                 val ep = buildSEpisode(episodeMap, m)
@@ -732,6 +735,7 @@ object RuntimeBridge {
             throw e
         } finally {
             if (token != null) activeRequests.remove(token)
+            extractionJob.cancel()
         }
     }
 
@@ -1356,8 +1360,13 @@ object RuntimeBridge {
             Log.e(TAG, "Failed to setTheme programmatically via reflection", e)
         }
 
-        openSettingsFn(act)
-        return true
+        return try {
+            openSettingsFn(act)
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to open settings for $pluginName: ${t.message}", t)
+            false
+        }
     }
 
 
@@ -1413,7 +1422,7 @@ object RuntimeBridge {
             else -> return mapOf("url" to null)
         }
         val url = runBlocking {
-            if (provider.supportedSyncNames.contains(mappedSync) || provider.supportedSyncNames.isEmpty()) {
+            if (provider.supportedSyncNames.contains(mappedSync)) {
                 runCatching { provider.getLoadUrl(mappedSync, id) }.getOrNull()
             } else {
                 null
@@ -1520,9 +1529,12 @@ object RuntimeBridge {
                 Log.w(TAG, "Callback error delivering stream item: ${t.message}")
             }
         }
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            Log.w(TAG, "Isolated stream coroutine error: ${t.message}", t)
+        }
 
         try {
-            runBlocking(extractionJob + kotlinx.coroutines.Dispatchers.IO) {
+            runBlocking(extractionJob + kotlinx.coroutines.Dispatchers.IO + handler) {
                 val provider = resolveCsProvider(apiName, sourcePlugin)
                     ?: throw IllegalArgumentException("Provider '$apiName' not found")
 
@@ -1536,6 +1548,7 @@ object RuntimeBridge {
             throw e
         } finally {
             if (token != null) activeRequests.remove(token)
+            extractionJob.cancel()
         }
     }
 
