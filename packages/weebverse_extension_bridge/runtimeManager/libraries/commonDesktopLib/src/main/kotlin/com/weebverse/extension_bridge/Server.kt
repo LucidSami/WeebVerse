@@ -28,8 +28,10 @@ object Server {
     private val sourceLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
 
     private suspend fun <T> withSourceLock(params: JsonObject, block: suspend () -> T): T {
-        val id = params["sourceId"]?.asString ?: return block()
-        return sourceLocks.getOrPut(id) { Mutex() }.withLock { block() }
+        val id = params["sourceId"]?.takeIf { !it.isJsonNull }?.asString ?: return block()
+        val plugin = params["sourcePlugin"]?.takeIf { !it.isJsonNull }?.asString
+        val lockKey = if (!plugin.isNullOrBlank()) "$plugin|$id" else id
+        return sourceLocks.getOrPut(lockKey) { Mutex() }.withLock { block() }
     }
 
     /**
@@ -81,33 +83,36 @@ object Server {
         }
 
         "getInstalledAnimeExtensions" ->
-            api.getInstalledAnimeExtensions(params["path"].asString)
+            api.getInstalledAnimeExtensions(params["path"]?.takeIf { !it.isJsonNull }?.asString)
 
         "getInstalledMangaExtensions" ->
-            api.getInstalledMangaExtensions(params["path"].asString)
+            api.getInstalledMangaExtensions(params["path"]?.takeIf { !it.isJsonNull }?.asString)
 
         "getInstalledNovelExtensions" ->
-            api.getInstalledNovelExtensions(params["path"].asString)
+            api.getInstalledNovelExtensions(params["path"]?.takeIf { !it.isJsonNull }?.asString)
 
         "getInstalledMovieExtensions" ->
-            api.getInstalledMovieExtensions(params["path"].asString)
+            api.getInstalledMovieExtensions(params["path"]?.takeIf { !it.isJsonNull }?.asString)
 
         "getLoadUrl" -> api.getLoadUrl(
             params["sourceId"].asString,
             params["syncName"].asString,
             params["id"].asString,
+            params["sourcePlugin"]?.takeIf { !it.isJsonNull }?.asString,
         )
 
         "getPopular" -> api.getPopular(
             params["sourceId"].asString,
             params["isAnime"].asBoolean,
             params["page"].asInt,
+            params["sourcePlugin"]?.takeIf { !it.isJsonNull }?.asString,
         )
 
         "getLatestUpdates" -> api.getLatestUpdates(
             params["sourceId"].asString,
             params["isAnime"].asBoolean,
             params["page"].asInt,
+            params["sourcePlugin"]?.takeIf { !it.isJsonNull }?.asString,
         )
 
         "search" -> api.search(
@@ -115,18 +120,21 @@ object Server {
             params["isAnime"].asBoolean,
             params["query"].asString,
             params["page"].asInt,
+            params["sourcePlugin"]?.takeIf { !it.isJsonNull }?.asString,
         )
 
         "getDetail" -> api.getDetail(
             params["sourceId"].asString,
             params["isAnime"].asBoolean,
             params["media"].asString,
+            params["sourcePlugin"]?.takeIf { !it.isJsonNull }?.asString,
         )
 
         "getVideoList" -> api.getVideoList(
             params["sourceId"].asString,
             params["isAnime"].asBoolean,
             params["episode"].asString,
+            params["sourcePlugin"]?.takeIf { !it.isJsonNull }?.asString,
         )
 
         "getPageList" -> api.getPageList(
@@ -148,7 +156,7 @@ object Server {
         "saveSourcePreference" -> api.saveSourcePreference(
             params["sourceId"].asString,
             params["key"].asString,
-            params["value"].asString,
+            params["value"]?.takeIf { !it.isJsonNull }?.asString,
         ).toString()
 
         "ping" -> "\"pong\""

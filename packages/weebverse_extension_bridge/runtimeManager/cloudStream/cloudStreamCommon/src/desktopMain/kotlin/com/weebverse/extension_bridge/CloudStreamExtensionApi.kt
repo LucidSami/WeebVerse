@@ -69,6 +69,7 @@ actual object PlatformInit {
         DataStore.init(application)
         AcraApplication.context = application
         CloudStreamApp.context = application
+        com.lagradost.cloudstream3.MainActivity.context = application
 
     }
 }

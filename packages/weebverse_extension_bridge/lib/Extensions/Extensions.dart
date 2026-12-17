@@ -449,12 +449,17 @@ abstract class Extension {
     );
   }
 
+  List<Source> filterAvailableSources(
+    List<Source> raw,
+    List<Source> installed,
+  ) => filterAvailableAgainstInstalled(raw, installed);
+
   void reconcileInstalledWithAvailable(ItemType type) {
     final s = state(type);
     final raw = s.rawAvailable.value;
     if (raw.isEmpty) return;
 
-    s.available.value = filterAvailableAgainstInstalled(raw, s.installed.value);
+    s.available.value = filterAvailableSources(raw, s.installed.value);
     detectUpdates(raw, type);
   }
 
@@ -497,7 +502,7 @@ abstract class Extension {
 
     s.rawAvailable.value = List.unmodifiable(all);
     s.loadingAvailable.value = false;
-    return filterAvailableAgainstInstalled(all, installed);
+    return filterAvailableSources(all, installed);
   }
 
   List<String> getLanguages(ItemType type) {

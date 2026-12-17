@@ -176,6 +176,20 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     "hasNextPage" to false
                 )
             }
+            if (provider.hasQuickSearch) {
+                val quickRes = try {
+                    provider.quickSearch(query)
+                } catch (_: NotImplementedError) {
+                    null
+                }
+                if (!quickRes.isNullOrEmpty()) {
+                    Logger.log("'${provider.name}' quickSearch returned ${quickRes.size} items.")
+                    return mapOf(
+                        "list" to quickRes.map { it.toMap() },
+                        "hasNextPage" to false
+                    )
+                }
+            }
         }
         Logger.log("'${provider.name}' returned null search results.")
         return mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
@@ -512,17 +526,26 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
 
 
 fun SearchResponse.toMap(): Map<String, Any?> {
+    val itemYear = when (this) {
+        is AnimeSearchResponse -> year
+        is MovieSearchResponse -> year
+        is TvSeriesSearchResponse -> year
+        else -> null
+    }
     val topLevel = mapOf(
         "title" to name,
         "url" to url,
         "apiName" to apiName,
         "cover" to posterUrl,
         "type" to type?.ordinal,
+        "tvType" to type?.name,
+        "isMovie" to type?.isMovieType(),
+        "year" to itemYear,
         "id" to id,
         "quality" to quality?.ordinal,
         "score" to score?.toInt(100)
     )
-    val usedKeys = setOf("name", "url", "apiName", "posterUrl", "type", "id", "quality", "score")
+    val usedKeys = setOf("name", "url", "apiName", "posterUrl", "type", "id", "quality", "score", "year")
     return this.withExtraData(topLevel, usedKeys)
 }
 
@@ -540,7 +563,9 @@ fun episodeToMap(
         "thumbnail" to ep.posterUrl,
         "description" to ep.description,
         "dateUpload" to ep.date?.toString(),
-        "rating" to ep.score?.toFloat(10)?.toString(),
+        "rating" to ep.score?.toFloat(10)
+            ?.takeIf { it > 0f && it.isFinite() }
+            ?.let { String.format(java.util.Locale.US, "%.1f", it) },
         "runTime" to ep.runTime,
         "scanlator" to (additionalExtra["scanlator"] as? String),
         "filler" to false,

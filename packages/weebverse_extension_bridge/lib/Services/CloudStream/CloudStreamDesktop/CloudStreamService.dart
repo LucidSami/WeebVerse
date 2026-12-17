@@ -22,8 +22,23 @@ class CloudStreamService extends JavaHandler {
           (args["path"] as String?)?.toJString(),
         );
 
+      case "getInstalledMovieExtensions":
+        return await _api.getInstalledAnimeExtensions(
+          (args["path"] as String?)?.toJString(),
+        );
+
+      case "getLoadUrl":
+        return '{"url": null}';
+
       case "getPopular":
         return await _api.getPopular(
+          (args["sourceId"] as String).toJString(),
+          args["isAnime"],
+          args["page"],
+        );
+
+      case "getLatestUpdates":
+        return await _api.getLatestUpdates(
           (args["sourceId"] as String).toJString(),
           args["isAnime"],
           args["page"],

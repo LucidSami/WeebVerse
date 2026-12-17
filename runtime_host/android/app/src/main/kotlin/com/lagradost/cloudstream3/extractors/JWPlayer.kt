@@ -1,11 +1,12 @@
 package com.lagradost.cloudstream3.extractors
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.extractors.helper.JwPlayerHelper
 import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
 import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.getQualityFromName
 import com.lagradost.cloudstream3.utils.newExtractorLink
 
@@ -39,39 +40,52 @@ open class JWPlayer : ExtractorApi() {
     override val mainUrl = "https://www.jwplayer.com"
     override val requiresReferer = false
 
-    override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? {
-        val sources = mutableListOf<ExtractorLink>()
-        with(app.get(url).document) {
-            val data = this.select("script").mapNotNull { script ->
-                if (script.data().contains("sources: [")) {
-                    script.data().substringAfter("sources: [")
-                        .substringBefore("],").replace("'", "\"")
-                } else if (script.data().contains("otakudesu('")) {
-                    script.data().substringAfter("otakudesu('")
-                        .substringBefore("');")
-                } else {
-                    null
-                }
-            }
+    override suspend fun getUrl(
+        url: String,
+        referer: String?,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ) {
+        val doc = app.get(url).document
+        val helperScript = doc.selectFirst("script:containsData(sources:)")
+        if (helperScript != null &&
+            JwPlayerHelper.extractStreamLinks(
+                helperScript.data(),
+                name,
+                mainUrl,
+                callback,
+                subtitleCallback,
+            )
+        ) {
+            return
+        }
 
-            tryParseJson<List<ResponseSource>>("$data")?.map {
-                sources.add(
-                    newExtractorLink(
-                        name,
-                        name,
-                        it.file,
-                    ) {
-                        this.referer = url
-                        this.quality = getQualityFromName(
-                            Regex("(\\d{3,4}p)").find(it.file)?.groupValues?.get(
-                                1
-                            )
-                        )
-                    }
-                )
+        val data = doc.select("script").mapNotNull { script ->
+            if (script.data().contains("sources: [")) {
+                script.data().substringAfter("sources: [")
+                    .substringBefore("],").replace("'", "\"")
+            } else if (script.data().contains("otakudesu('")) {
+                script.data().substringAfter("otakudesu('")
+                    .substringBefore("');")
+            } else {
+                null
             }
         }
-        return sources
+
+        tryParseJson<List<ResponseSource>>("$data")?.forEach {
+            callback.invoke(
+                newExtractorLink(
+                    name,
+                    name,
+                    it.file,
+                ) {
+                    this.referer = url
+                    this.quality = getQualityFromName(
+                        Regex("(\\d{3,4}p)").find(it.file)?.groupValues?.get(1)
+                    )
+                }
+            )
+        }
     }
 
     private data class ResponseSource(

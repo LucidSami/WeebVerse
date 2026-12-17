@@ -1,6 +1,5 @@
 package com.lagradost.cloudstream3.extractors
 
-import com.weebverse.extension_bridge.logger.Logger
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.lagradost.cloudstream3.SubtitleFile
@@ -46,6 +45,10 @@ class Voe1 : Voe() {
     override val mainUrl = "https://donaldlineelse.com"
 }
 
+class Voe2 : Voe() {
+    override val mainUrl = "https://charlestoughrace.com"
+}
+
 open class Voe : ExtractorApi() {
     override val name = "Voe"
     override val mainUrl = "https://voe.sx"
@@ -65,7 +68,7 @@ open class Voe : ExtractorApi() {
         }
         val encodedString = res.document.selectFirst("script[type=application/json]")?.data()?.trim()?.substringAfter("[\"")?.substringBeforeLast("\"]")
         if (encodedString == null) {
-            Logger.log("encoded string not found.")
+            println("encoded string not found.")
             return
         }
         val decryptedJson = decryptF7(encodedString)
@@ -108,7 +111,7 @@ open class Voe : ExtractorApi() {
 
             JsonParser.parseString(vAtob).asJsonObject
         } catch (e: Exception) {
-            Logger.log("Decryption error: ${e.message}")
+            println("Decryption error: ${e.message}")
             JsonObject()
         }
     }

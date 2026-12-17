@@ -52,6 +52,13 @@ class DMedia {
         json['imageUrl'] ??
         json['coverImage'];
 
+    final rawYear = json['year'];
+    final parsedYear = rawYear is num
+        ? rawYear.toInt()
+        : int.tryParse(rawYear?.toString() ?? '');
+    final rawTvType = json['tvType']?.toString();
+    final rawIsMovie = json['isMovie'] is bool ? json['isMovie'] as bool : null;
+
     return DMedia(
       title: json['title'] ?? json['name'],
       url: json['url'],
@@ -64,6 +71,9 @@ class DMedia {
           : const [],
       episodes: _parseEpisodes(json['episodes']),
       memo: json['memo']?.toString(),
+      tvType: (rawTvType != null && rawTvType.isNotEmpty) ? rawTvType : null,
+      year: parsedYear,
+      isMovie: rawIsMovie,
     );
   }
 

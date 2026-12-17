@@ -167,6 +167,20 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     "hasNextPage" to false
                 )
             }
+            if (provider.hasQuickSearch) {
+                val quickRes = try {
+                    provider.quickSearch(query)
+                } catch (_: NotImplementedError) {
+                    null
+                }
+                if (!quickRes.isNullOrEmpty()) {
+                    Log.i(TAG, "'${provider.name}' quickSearch returned ${quickRes.size} items.")
+                    return mapOf(
+                        "list" to quickRes.map { it.toMap() },
+                        "hasNextPage" to false
+                    )
+                }
+            }
         }
         Log.w(TAG, "'${provider.name}' returned null search results.")
         return mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
@@ -193,7 +207,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         } catch (e: Throwable) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "ERROR: '${provider.name}' search failed for query '$query'", e)
-            if (throwOnError) throw e
+            if (isCloudflareThrowable(e) || throwOnError) throw e
             mapOf("list" to emptyList<Any>(), "hasNextPage" to false)
         }
     }
@@ -214,7 +228,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     }
                 }
             } catch (_: NotImplementedError) {
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException || isCloudflareThrowable(e)) throw e
                 Log.w(TAG, "'${provider.name}' getPopular failed: ${e.message}")
             }
         }
@@ -235,7 +250,8 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     )
                 }
             } catch (_: NotImplementedError) {
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException || isCloudflareThrowable(e)) throw e
                 Log.w(TAG, "'${provider.name}' getLatestUpdates failed: ${e.message}")
             }
         }
@@ -667,17 +683,26 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
 
 
 fun SearchResponse.toMap(): Map<String, Any?> {
+    val itemYear = when (this) {
+        is AnimeSearchResponse -> year
+        is MovieSearchResponse -> year
+        is TvSeriesSearchResponse -> year
+        else -> null
+    }
     val topLevel = mapOf(
         "title" to name,          
         "url" to url,
         "apiName" to apiName,
         "cover" to posterUrl,     
         "type" to type?.ordinal,
+        "tvType" to type?.name,
+        "isMovie" to type?.isMovieType(),
+        "year" to itemYear,
         "id" to id,
         "quality" to quality?.ordinal,
         "score" to score?.toInt(100)
     )
-    val usedKeys = setOf("name", "url", "apiName", "posterUrl", "type", "id", "quality", "score")
+    val usedKeys = setOf("name", "url", "apiName", "posterUrl", "type", "id", "quality", "score", "year")
     return this.withExtraData(topLevel, usedKeys)
 }
 

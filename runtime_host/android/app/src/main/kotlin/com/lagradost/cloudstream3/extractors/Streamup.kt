@@ -14,12 +14,6 @@ class Streamix(): Streamup() {
     override val mainUrl = "https://streamix.so"
 }
 
-class Vidara(): Streamup() {
-    override val name: String = "Vidara"
-    override val mainUrl = "https://vidara.to"
-    override val apiPath: String = "/api/stream"
-}
-
 open class Streamup() : ExtractorApi() {
     override val name: String = "Streamup"
     override val mainUrl: String = "https://strmup.to"

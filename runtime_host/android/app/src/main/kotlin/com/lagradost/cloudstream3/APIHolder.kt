@@ -46,7 +46,10 @@ object APIHolder {
 
     fun getApiFromNameNull(apiName: String?): MainAPI? {
         if (apiName == null) return null
-        return synchronized(apis) { apis.firstOrNull { it.name == apiName } }
+        return synchronized(apis) {
+            apis.firstOrNull { it.name == apiName }
+                ?: apis.firstOrNull { it.name.equals(apiName, ignoreCase = true) }
+        }
     }
 
     fun getApiFromName(apiName: String?): MainAPI {
@@ -192,8 +195,9 @@ fun logError(e: Throwable) = MvvmMock.logError(e)
 inline fun <T> safe(f: () -> T): T? {
     return try {
         f()
-    } catch (e: Exception) {
-        logError(e)
+    } catch (t: Throwable) {
+        if (t is kotlinx.coroutines.CancellationException) throw t
+        logError(t)
         null
     }
 }
@@ -221,15 +225,29 @@ class WebViewResolver(
     val scriptCallback: ((String) -> Unit)? = null,
     val timeout: Long = 60000L
 ) : okhttp3.Interceptor {
+    private val delegate = com.lagradost.cloudstream3.network.WebViewResolver(
+        interceptUrl = interceptUrl,
+        additionalUrls = additionalUrls,
+        userAgent = userAgent ?: USER_AGENT,
+        useOkhttp = useOkhttp,
+        script = script,
+        scriptCallback = scriptCallback,
+        timeout = timeout,
+    )
+
     companion object {
-        var webViewUserAgent: String? = null
+        var webViewUserAgent: String?
+            get() = com.lagradost.cloudstream3.network.WebViewResolver.webViewUserAgent
+            set(value) {
+                com.lagradost.cloudstream3.network.WebViewResolver.webViewUserAgent = value
+            }
         val DEFAULT_TIMEOUT = 60_000L
         @kotlin.jvm.JvmName("getWebViewUserAgent1")
         fun getWebViewUserAgent(): String? = webViewUserAgent
     }
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
-        return chain.proceed(chain.request())
+        return delegate.intercept(chain)
     }
 
     suspend fun resolveUsingWebView(
@@ -238,7 +256,7 @@ class WebViewResolver(
         method: String = "GET",
         requestCallBack: (okhttp3.Request) -> Boolean = { false },
     ) : Pair<okhttp3.Request?, List<okhttp3.Request>> {
-        return null to emptyList()
+        return delegate.resolveUsingWebView(url, referer, method, requestCallBack)
     }
 
     suspend fun resolveUsingWebView(
@@ -248,14 +266,14 @@ class WebViewResolver(
         method: String = "GET",
         requestCallBack: (okhttp3.Request) -> Boolean = { false },
     ) : Pair<okhttp3.Request?, List<okhttp3.Request>> {
-        return null to emptyList()
+        return delegate.resolveUsingWebView(url, referer, headers, method, requestCallBack)
     }
 
     suspend fun resolveUsingWebView(
         request: okhttp3.Request,
         requestCallBack: (okhttp3.Request) -> Boolean = { false }
     ): Pair<okhttp3.Request?, List<okhttp3.Request>> {
-        return null to emptyList()
+        return delegate.resolveUsingWebView(request, requestCallBack)
     }
 }
 

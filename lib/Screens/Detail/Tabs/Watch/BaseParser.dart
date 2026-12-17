@@ -302,22 +302,46 @@ abstract class BaseParser extends GetxController {
       Object? cloudflareError;
       final attemptedQueries = <String>{};
 
-      if (!bypassDirectSync &&
-          mediaData.simkl &&
-          mediaData.idImdb != null &&
-          mediaData.idImdb!.isNotEmpty) {
+      if (!bypassDirectSync) {
         final methods = source.methods;
         if (methods is CloudStreamSourceMethods) {
-          final directUrl = await methods.getLoadUrl('Imdb', mediaData.idImdb!);
-          if (isStale()) return;
-          if (directUrl != null && directUrl.isNotEmpty) {
-            bestMatch = DMedia(
-              title: mediaData.mainName(),
-              cover: mediaData.cover,
-              url: directUrl,
-            );
-            bestScore = 1.0;
-            _usedDirectSyncMatch = true;
+          final syncTargets = <MapEntry<String, String>>[];
+          if (mediaData.simkl) {
+            if (mediaData.idImdb != null && mediaData.idImdb!.isNotEmpty) {
+              syncTargets.add(MapEntry('Imdb', mediaData.idImdb!));
+            }
+            if (mediaData.id > 0) {
+              syncTargets.add(MapEntry('Simkl', mediaData.id.toString()));
+            }
+          } else if (mediaData.anime != null) {
+            final anilistId = mediaData.idAnilist ??
+                (!mediaData.mal && !mediaData.kitsu ? mediaData.id : null);
+            if (anilistId != null && anilistId > 0) {
+              syncTargets.add(MapEntry('Anilist', anilistId.toString()));
+            }
+            final malId = mediaData.idMAL ??
+                (mediaData.mal && !mediaData.kitsu ? mediaData.id : null);
+            if (malId != null && malId > 0) {
+              syncTargets.add(MapEntry('MyAnimeList', malId.toString()));
+            }
+            if (mediaData.idKitsu != null && mediaData.idKitsu!.isNotEmpty) {
+              syncTargets.add(MapEntry('Kitsu', mediaData.idKitsu!));
+            }
+          }
+
+          for (final entry in syncTargets) {
+            final directUrl = await methods.getLoadUrl(entry.key, entry.value);
+            if (isStale()) return;
+            if (directUrl != null && directUrl.isNotEmpty) {
+              bestMatch = DMedia(
+                title: mediaData.mainName(),
+                cover: mediaData.cover,
+                url: directUrl,
+              );
+              bestScore = 1.0;
+              _usedDirectSyncMatch = true;
+              break;
+            }
           }
         }
       }
@@ -329,15 +353,15 @@ abstract class BaseParser extends GetxController {
           ratio,
           mediaData.format,
         );
-        if (mediaData.simkl) {
-          final targetYear = mediaData.startDate?.year;
-          if (targetYear != null && m.year != null) {
-            if (m.year == targetYear) {
-              score += 0.12;
-            } else if ((m.year! - targetYear).abs() > 2) {
-              score -= 0.12;
-            }
+        final targetYear = mediaData.startDate?.year;
+        if (targetYear != null && m.year != null) {
+          if (m.year == targetYear) {
+            score += mediaData.simkl ? 0.12 : 0.08;
+          } else if ((m.year! - targetYear).abs() > 2) {
+            score -= mediaData.simkl ? 0.12 : 0.08;
           }
+        }
+        if (mediaData.simkl) {
           if (m.isMovie != null) {
             score += (m.isMovie == mediaData.isSimklMovie) ? 0.10 : -0.15;
           } else if (m.tvType != null) {
@@ -346,6 +370,18 @@ abstract class BaseParser extends GetxController {
             final looksSeries = t.contains('series') || t.contains('tv');
             if (mediaData.isSimklMovie && looksMovie) score += 0.10;
             if (!mediaData.isSimklMovie && looksSeries) score += 0.10;
+          }
+        } else if (mediaData.anime != null) {
+          final isAnimeMovie = mediaData.format?.toUpperCase() == 'MOVIE';
+          if (m.isMovie != null) {
+            score += (m.isMovie == isAnimeMovie) ? 0.08 : -0.10;
+          } else if (m.tvType != null) {
+            final t = m.tvType!.toLowerCase();
+            final looksMovie = t.contains('movie');
+            final looksSeries =
+                t.contains('anime') && !looksMovie || t.contains('ova');
+            if (isAnimeMovie && looksMovie) score += 0.08;
+            if (!isAnimeMovie && looksSeries) score += 0.08;
           }
         }
         return score.clamp(0.0, 1.5);
@@ -562,9 +598,10 @@ abstract class BaseParser extends GetxController {
     Source source, {
     bool selected = false,
   }) {
-    status.value = selected
-        ? "${getString.selected} : ${response.title}"
-        : "${getString.found} : ${response.title}";
+    final prefix = Get.context != null
+        ? (selected ? getString.selected : getString.found)
+        : (selected ? 'Selected' : 'Found');
+    status.value = "$prefix : ${response.title}";
     var show = ShowResponse(
       name: response.title,
       link: response.url,

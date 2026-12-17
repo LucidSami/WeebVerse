@@ -18,6 +18,7 @@ import '../../../Extensions/SourceMethods.dart';
 import '../../../Logger.dart';
 import '../../../Models/Source.dart';
 import '../../../NetworkClient.dart';
+import '../../../Settings/KvStore.dart';
 import '../../Network.dart';
 import '../../Shared/TachiyomiRepo.dart';
 import '../../Shared/ZipValidation.dart';
@@ -102,6 +103,91 @@ class CloudStreamDesktopExtensions extends Extension {
       ? 'bridge/cloudStream/extensions/Movie'
       : 'bridge/cloudStream/extensions/Anime';
 
+  static String _normalizeMetaKey(String raw) =>
+      raw.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '_');
+
+  static Set<String> _sourceMatchKeys(CdSource s) {
+    final keys = <String>{};
+    void addRaw(String? raw) {
+      if (raw == null) return;
+      final t = raw.trim().toLowerCase();
+      if (t.isNotEmpty) keys.add(t);
+      final compact = t.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      if (compact.isNotEmpty) keys.add(compact);
+    }
+
+    addRaw(s.id);
+    addRaw(s.name);
+    addRaw(s.internalName);
+    if (s.sourcePlugin != null && s.sourcePlugin!.isNotEmpty) {
+      addRaw(path.basenameWithoutExtension(s.sourcePlugin!));
+    }
+    return keys;
+  }
+
+  static bool _isSourceInstalled(CdSource candidate, List<CdSource> installed) {
+    final candKeys = _sourceMatchKeys(candidate);
+    if (candKeys.isEmpty) return false;
+    for (final inst in installed) {
+      final instKeys = _sourceMatchKeys(inst);
+      if (candKeys.any(instKeys.contains)) return true;
+    }
+    return false;
+  }
+
+  static String _metaPrefix(ItemType type) =>
+      type == ItemType.movie ? 'cs_desktop_meta_movie_' : 'cs_desktop_meta_';
+
+  String? _readBucketMeta(ItemType type, String fileBase, String internalName) {
+    final prefix = _metaPrefix(type);
+    final keys = <String>[
+      if (fileBase.isNotEmpty) '$prefix${_normalizeMetaKey(fileBase)}',
+      if (internalName.isNotEmpty) '$prefix${_normalizeMetaKey(internalName)}',
+    ];
+    for (final key in keys) {
+      final v = getVal<String>(key, defaultValue: null);
+      if (v != null && v.isNotEmpty) return v;
+    }
+    return null;
+  }
+
+  void _writeBucketMeta(
+    ItemType type,
+    String fileBase,
+    String internalName,
+    String encodedJson,
+  ) {
+    final prefix = _metaPrefix(type);
+    if (fileBase.isNotEmpty) {
+      setVal('$prefix${_normalizeMetaKey(fileBase)}', encodedJson);
+    }
+    if (internalName.isNotEmpty) {
+      setVal('$prefix${_normalizeMetaKey(internalName)}', encodedJson);
+    }
+  }
+
+  void _clearBucketMeta(ItemType type, Iterable<String?> candidates) {
+    final prefix = _metaPrefix(type);
+    for (final raw in candidates) {
+      if (raw == null || raw.trim().isEmpty) continue;
+      setVal('$prefix${_normalizeMetaKey(raw)}', '');
+    }
+  }
+
+  @override
+  List<Source> filterAvailableSources(
+    List<Source> raw,
+    List<Source> installed,
+  ) {
+    final installedCs = installed.whereType<CdSource>().toList();
+    return List<Source>.unmodifiable(
+      raw.where((e) {
+        if (e is CdSource) return !_isSourceInstalled(e, installedCs);
+        return !installed.any((i) => i.id == e.id);
+      }),
+    );
+  }
+
   @override
   Future<void> fetchInstalledAnimeExtensions() async {
     await super.fetchInstalledAnimeExtensions();
@@ -133,6 +219,43 @@ class CloudStreamDesktopExtensions extends Extension {
           .map((e) {
             final map = Map<String, dynamic>.from(e);
             map['itemType'] = type.index;
+            final sourcePlugin = map['sourcePlugin']?.toString() ?? '';
+            final fileBase = sourcePlugin.isNotEmpty
+                ? path.basenameWithoutExtension(sourcePlugin)
+                : '';
+            final internalName =
+                map['internalName']?.toString() ?? map['name']?.toString() ?? '';
+            final metaStr = _readBucketMeta(type, fileBase, internalName);
+            if (metaStr != null && metaStr.isNotEmpty) {
+              try {
+                final meta = jsonDecode(metaStr) as Map<String, dynamic>;
+                if ((map['iconUrl'] == null ||
+                        map['iconUrl'].toString().isEmpty) &&
+                    meta['iconUrl'] != null) {
+                  map['iconUrl'] = meta['iconUrl'];
+                }
+                if (meta['repo'] != null) map['repo'] = meta['repo'];
+                if (meta['pluginUrl'] != null) {
+                  map['pluginUrl'] = meta['pluginUrl'];
+                }
+                if (meta['versionLast'] != null) {
+                  map['versionLast'] = meta['versionLast'];
+                }
+                final existingTypes = (map['tvTypes'] as List?)
+                        ?.map((t) => t.toString())
+                        .toList() ??
+                    <String>[];
+                final metaTypes = (meta['tvTypes'] as List?)
+                        ?.map((t) => t.toString())
+                        .toList() ??
+                    <String>[];
+                if (existingTypes.isEmpty && metaTypes.isNotEmpty) {
+                  map['tvTypes'] = metaTypes;
+                } else if (metaTypes.isNotEmpty) {
+                  map['tvTypes'] = {...existingTypes, ...metaTypes}.toList();
+                }
+              } catch (_) {}
+            }
             return CdSource.fromJson(map);
           })
           .toList(growable: false);
@@ -332,12 +455,12 @@ class CloudStreamDesktopExtensions extends Extension {
 
     final rawExt = path.extension(Uri.parse(pluginUrl).path).toLowerCase();
     final suffix = (rawExt == '.jar' || rawExt == '.cs3') ? rawExt : '.cs3';
-    final file = File(
-      path.join(
-        dir!.path,
-        "${_safeFileBaseName(s.internalName ?? s.name ?? s.id ?? 'extension')}$suffix",
-      ),
-    );
+    final rawKeyName = s.internalName ?? s.name ?? s.id ?? 'extension';
+    final fileBaseKey = _safeFileBaseName(rawKeyName);
+    final file = File(path.join(dir!.path, '$fileBaseKey$suffix'));
+    final tempFile = File(path.join(dir.path, '$fileBaseKey$suffix.tmp'));
+    final backupFile = File(path.join(dir.path, '$fileBaseKey$suffix.bak'));
+    var movedOldToBackup = false;
 
     final progressId = s.id;
     if (progressId != null) {
@@ -348,7 +471,7 @@ class CloudStreamDesktopExtensions extends Extension {
       await downloadPackageFile(
         _client,
         pluginUrl,
-        file.path,
+        tempFile.path,
         onProgress: (received, total) {
           if (total != null && total > 0) {
             final fraction = received / total;
@@ -359,38 +482,74 @@ class CloudStreamDesktopExtensions extends Extension {
           }
         },
       );
+
+      if (!await hasZipSignature(tempFile)) {
+        throw Exception('Downloaded plugin is not a valid archive');
+      }
+
+      if (await file.exists()) {
+        if (await backupFile.exists()) await backupFile.delete();
+        await file.rename(backupFile.path);
+        movedOldToBackup = true;
+      }
+      await tempFile.rename(file.path);
+
+      if (movedOldToBackup && await backupFile.exists()) {
+        try {
+          await backupFile.delete();
+        } catch (_) {}
+      }
+
+      await _deleteCachedJar(file);
+
+      final encodedMeta = jsonEncode({
+        'iconUrl': s.iconUrl,
+        'repo': s.repo,
+        'pluginUrl': pluginUrl,
+        'versionLast': s.version,
+        if (s.tvTypes != null && s.tvTypes!.isNotEmpty) 'tvTypes': s.tvTypes,
+      });
+      _writeBucketMeta(type, fileBaseKey, rawKeyName, encodedMeta);
+
+      final avail = state(type).available;
+      final installedKeys = _sourceMatchKeys(s);
+      avail.value = List.unmodifiable(
+        avail.value.where((e) {
+          if (e is CdSource) {
+            return !installedKeys.any(_sourceMatchKeys(e).contains);
+          }
+          return e.id != s.id;
+        }),
+      );
+
+      switch (s.itemType) {
+        case ItemType.anime:
+          await fetchInstalledAnimeExtensions();
+          break;
+        case ItemType.movie:
+          await fetchInstalledMovieExtensions();
+          break;
+        default:
+          throw Exception('Unsupported item type: ${source.itemType}');
+      }
+      final raw = state(type).rawAvailable.value;
+      detectUpdates(raw, type);
+    } catch (e) {
+      try {
+        if (await tempFile.exists()) await tempFile.delete();
+      } catch (_) {}
+      if (movedOldToBackup && await backupFile.exists()) {
+        try {
+          if (await file.exists()) await file.delete();
+          await backupFile.rename(file.path);
+        } catch (_) {}
+      }
+      rethrow;
     } finally {
       if (progressId != null) {
         state(type).installProgress.remove(progressId);
       }
     }
-
-    if (!await hasZipSignature(file)) {
-      try {
-        if (await file.exists()) await file.delete();
-      } catch (_) {}
-      throw Exception('Downloaded plugin is not a valid archive');
-    }
-
-    await _deleteCachedJar(file);
-
-    final avail = state(type).available;
-
-    avail.value = avail.value.where((e) => e.id != s.id).toList();
-
-    switch (s.itemType) {
-      case ItemType.anime:
-        await fetchInstalledAnimeExtensions();
-        break;
-      case ItemType.movie:
-        await fetchInstalledMovieExtensions();
-        break;
-
-      default:
-        throw Exception('Unsupported item type: ${source.itemType}');
-    }
-    final raw = state(type).rawAvailable.value;
-    detectUpdates(raw, type);
   }
 
   @override
@@ -411,6 +570,12 @@ class CloudStreamDesktopExtensions extends Extension {
     );
 
     File? pluginFile;
+    if (s.sourcePlugin != null && s.sourcePlugin!.isNotEmpty) {
+      final direct = File(s.sourcePlugin!);
+      if (await direct.exists()) {
+        pluginFile = direct;
+      }
+    }
 
     final candidateBaseNames = <String>{
       if (s.internalName != null && s.internalName!.isNotEmpty)
@@ -421,12 +586,14 @@ class CloudStreamDesktopExtensions extends Extension {
         _safeFileBaseName(s.id!).toLowerCase(),
     };
 
-    await for (final entity in dir!.list()) {
-      if (entity is! File) continue;
-      var baseName = path.basenameWithoutExtension(entity.path);
-      if (candidateBaseNames.contains(baseName.toLowerCase())) {
-        pluginFile = entity;
-        break;
+    if (pluginFile == null) {
+      await for (final entity in dir!.list()) {
+        if (entity is! File) continue;
+        var baseName = path.basenameWithoutExtension(entity.path);
+        if (candidateBaseNames.contains(baseName.toLowerCase())) {
+          pluginFile = entity;
+          break;
+        }
       }
     }
 
@@ -437,6 +604,13 @@ class CloudStreamDesktopExtensions extends Extension {
     } else {
       Logger.log("Private extension file not found: ${s.name}");
     }
+
+    _clearBucketMeta(type, [
+      if (pluginFile != null) path.basenameWithoutExtension(pluginFile.path),
+      s.internalName,
+      s.name,
+      s.id,
+    ]);
 
     switch (type) {
       case ItemType.anime:
@@ -450,10 +624,9 @@ class CloudStreamDesktopExtensions extends Extension {
     }
 
     final raw = state(type).rawAvailable.value;
-    final installedIds = state(type).installed.value.map((e) => e.id).toSet();
-
-    state(type).available.value = List.unmodifiable(
-      raw.where((e) => !installedIds.contains(e.id)),
+    state(type).available.value = filterAvailableSources(
+      raw,
+      state(type).installed.value,
     );
 
     detectUpdates(raw, type);
@@ -547,15 +720,22 @@ class CloudStreamDesktopExtensions extends Extension {
   void detectUpdates(List<Source> available, ItemType type) {
     final installed = state(type).installed.value.cast<CdSource>().toList();
 
-    final repoMap = {
-      for (var s in available.cast<CdSource>()) s.id?.toLowerCase(): s,
-    };
+    final repoMap = <String, CdSource>{};
+    for (final s in available.cast<CdSource>()) {
+      for (final k in _sourceMatchKeys(s)) {
+        repoMap.putIfAbsent(k, () => s);
+      }
+    }
 
     var changed = false;
 
     for (var i = 0; i < installed.length; i++) {
       final inst = installed[i];
-      final repo = repoMap[inst.id?.toLowerCase()];
+      CdSource? repo;
+      for (final k in _sourceMatchKeys(inst)) {
+        repo = repoMap[k];
+        if (repo != null) break;
+      }
 
       if (repo == null) continue;
 
@@ -569,7 +749,9 @@ class CloudStreamDesktopExtensions extends Extension {
         installed[i] = inst..hasUpdate = false;
         changed = true;
       }
-      if (repo.iconUrl != inst.iconUrl) {
+      if ((inst.iconUrl == null || inst.iconUrl!.isEmpty) &&
+          repo.iconUrl != null &&
+          repo.iconUrl!.isNotEmpty) {
         installed[i] = inst..iconUrl = repo.iconUrl;
         changed = true;
       }

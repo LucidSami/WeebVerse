@@ -52,7 +52,7 @@ annotation class InternalAPI
 const val AllLanguagesName = "universal"
 
 const val USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
 
 class ErrorLoadingException(message: String? = null) : Exception(message)
 
@@ -1249,7 +1249,7 @@ constructor(
 
     override var posterUrl: String? = null,
     var year: Int? = null,
-    var dubStatus: EnumSet<DubStatus>? = null,
+    var dubStatus: MutableSet<DubStatus>? = null,
 
     var otherName: String? = null,
     var episodes: MutableMap<DubStatus, Int> = mutableMapOf(),
@@ -1272,7 +1272,7 @@ constructor(
 
         posterUrl: String? = null,
         year: Int? = null,
-        dubStatus: EnumSet<DubStatus>? = null,
+        dubStatus: MutableSet<DubStatus>? = null,
 
         otherName: String? = null,
         episodes: MutableMap<DubStatus, Int> = mutableMapOf(),
@@ -1297,7 +1297,7 @@ constructor(
 }
 
 fun AnimeSearchResponse.addDubStatus(status: DubStatus, episodes: Int? = null) {
-    this.dubStatus = dubStatus?.also { it.add(status) } ?: EnumSet.of(status)
+    this.dubStatus = dubStatus?.also { it.add(status) } ?: mutableSetOf(status)
     if (this.type?.isMovieType() != true)
         if (episodes != null && episodes > 0)
             this.episodes[status] = episodes

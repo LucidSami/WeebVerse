@@ -18,6 +18,11 @@ class Mwish : StreamWishExtractor() {
     override val mainUrl = "https://mwish.pro"
 }
 
+class Hgcloudto : StreamWishExtractor() {
+    override val name = "Hgcloud"
+    override val mainUrl = "https://Hgcloud.to"
+}
+
 class Dwish : StreamWishExtractor() {
     override val name = "Dwish"
     override val mainUrl = "https://dwish.pro"

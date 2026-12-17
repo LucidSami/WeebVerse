@@ -34,6 +34,18 @@ actual object ExtensionLoader {
             ?.filter { it.isFile && (it.extension == "cs3" || it.extension == "jar") }
             ?: emptyList()
 
+        // Clean up orphaned cached .jar conversions whose source .cs3/.jar was deleted.
+        val expectedJarNames = pluginFiles.map { "${it.nameWithoutExtension}.jar" }.toSet()
+        val jarDir = File(dir, "jar")
+        if (jarDir.exists() && jarDir.isDirectory) {
+            jarDir.listFiles()?.forEach { cached ->
+                if (cached.isFile && cached.name !in expectedJarNames) {
+                    PackageTools.invalidateClassLoader(cached.absolutePath)
+                    cached.delete()
+                }
+            }
+        }
+
         ExtensionConvert.parallel(pluginFiles, { it.name }) { file -> loadExtension(file) }
 
         Logger.log("Loaded ${plugins.size} plugins")
@@ -147,11 +159,24 @@ actual object ExtensionLoader {
             return true
 
         } catch (e: Throwable) {
+            unloadSinglePlugin(file.absolutePath)
             Logger.log(
                 "Failed loading ${file.name}: ${e.message}\n${e.stackTraceToString()}"
             )
             return false
         }
+    }
+
+    private fun unloadSinglePlugin(pluginPath: String) {
+        val loaded = plugins.remove(pluginPath)
+        if (loaded != null) {
+            runCatching { loaded.plugin.beforeUnload() }
+        }
+        APIHolder.allProviders.removeIf { it.sourcePlugin == pluginPath }
+        synchronized(APIHolder.apis) {
+            APIHolder.apis.removeIf { it.sourcePlugin == pluginPath }
+        }
+        extractorApis.removeIf { it.sourcePlugin == pluginPath }
     }
 
 

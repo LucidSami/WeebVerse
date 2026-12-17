@@ -9,7 +9,12 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 
-class Vidsonic() : ExtractorApi() {
+class Vixeo : Vidsonic() {
+    override val name: String = "Vixeo"
+    override val mainUrl: String = "https://vixeo.io"
+}
+
+open class Vidsonic() : ExtractorApi() {
     override val name: String = "Vidsonic"
     override val mainUrl: String = "https://vidsonic.net"
     override val requiresReferer: Boolean = false

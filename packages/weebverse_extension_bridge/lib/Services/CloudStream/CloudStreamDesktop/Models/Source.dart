@@ -57,6 +57,7 @@ class CdSource extends Source {
     final map = super.toJson();
     map['internalName'] = internalName;
     map['plugin'] = pluginUrl;
+    if (pluginUrl != null) map['pluginUrl'] = pluginUrl;
     return map;
   }
 }

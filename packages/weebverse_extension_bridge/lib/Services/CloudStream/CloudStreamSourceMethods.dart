@@ -169,6 +169,8 @@ class CloudStreamSourceMethods<T extends Source>
           'author': media.author,
           'artist': media.artist,
           'genre': media.genre,
+          if (source.sourcePlugin != null && source.sourcePlugin!.isNotEmpty)
+            'sourcePlugin': source.sourcePlugin,
         }),
       }),
     );
@@ -190,6 +192,8 @@ class CloudStreamSourceMethods<T extends Source>
             'url': episode.url,
             'episode_number':
                 episode.originalEpisodeNumber ?? episode.episodeNumber,
+            if (source.sourcePlugin != null && source.sourcePlugin!.isNotEmpty)
+              'sourcePlugin': source.sourcePlugin,
           }),
         }),
       );

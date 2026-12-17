@@ -131,7 +131,16 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         sourceId: String,
         syncName: String,
         id: String,
+    ): String = getLoadUrl(sourceId, syncName, id, null)
+
+    override suspend fun getLoadUrl(
+        sourceId: String,
+        syncName: String,
+        id: String,
+        sourcePlugin: String?,
     ): String {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return gson.toJson(mapOf("url" to null))
         val mappedSync = when (syncName.trim().lowercase()) {
             "imdb" -> SyncIdName.Imdb
             "simkl" -> SyncIdName.Simkl
@@ -141,22 +150,57 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
             "kitsu" -> SyncIdName.Kitsu
             else -> return gson.toJson(mapOf("url" to null))
         }
-        val prov = provider(sourceId)
-        val url = if (prov.supportedSyncNames.contains(mappedSync)) {
-            runCatching { prov.getLoadUrl(mappedSync, id) }.getOrNull()
-        } else {
-            null
+        val candidates = when (mappedSync) {
+            SyncIdName.Anilist ->
+                if (cleanId.all { it.isDigit() }) {
+                    listOf(cleanId, "https://anilist.co/anime/$cleanId", "anilist.co/anime/$cleanId")
+                } else {
+                    listOf(cleanId)
+                }
+            SyncIdName.MyAnimeList ->
+                if (cleanId.all { it.isDigit() }) {
+                    listOf(cleanId, "https://myanimelist.net/anime/$cleanId", "myanimelist.net/anime/$cleanId")
+                } else {
+                    listOf(cleanId)
+                }
+            SyncIdName.Imdb ->
+                if (cleanId.startsWith("http", ignoreCase = true)) {
+                    listOf(cleanId)
+                } else {
+                    listOf(cleanId, "https://www.imdb.com/title/$cleanId/")
+                }
+            else -> listOf(cleanId)
         }
-        return gson.toJson(mapOf("url" to url))
+        val prov = provider(sourceId, sourcePlugin)
+        var resolvedUrl: String? = null
+        if (prov.supportedSyncNames.contains(mappedSync)) {
+            for (candidate in candidates) {
+                val res = runCatching { prov.getLoadUrl(mappedSync, candidate) }.getOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && it != "about:blank" }
+                if (res != null) {
+                    resolvedUrl = res
+                    break
+                }
+            }
+        }
+        return gson.toJson(mapOf("url" to resolvedUrl))
     }
 
     override suspend fun getPopular(
         sourceId: String,
         isAnime: Boolean,
         page: Int
+    ): String = getPopular(sourceId, isAnime, page, null)
+
+    override suspend fun getPopular(
+        sourceId: String,
+        isAnime: Boolean,
+        page: Int,
+        sourcePlugin: String?,
     ): String {
         return mapper.writeValueAsString(
-            methods(sourceId).getPopular(page)
+            methods(sourceId, sourcePlugin).getPopular(page)
         )
     }
 
@@ -164,9 +208,16 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         sourceId: String,
         isAnime: Boolean,
         page: Int
+    ): String = getLatestUpdates(sourceId, isAnime, page, null)
+
+    override suspend fun getLatestUpdates(
+        sourceId: String,
+        isAnime: Boolean,
+        page: Int,
+        sourcePlugin: String?,
     ): String {
         return mapper.writeValueAsString(
-            methods(sourceId).getLatestUpdates(page)
+            methods(sourceId, sourcePlugin).getLatestUpdates(page)
         )
     }
 
@@ -175,9 +226,17 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         isAnime: Boolean,
         query: String,
         page: Int
+    ): String = search(sourceId, isAnime, query, page, null)
+
+    override suspend fun search(
+        sourceId: String,
+        isAnime: Boolean,
+        query: String,
+        page: Int,
+        sourcePlugin: String?,
     ): String {
         return mapper.writeValueAsString(
-            methods(sourceId).search(query, page)
+            methods(sourceId, sourcePlugin).search(query, page)
         )
     }
 
@@ -185,11 +244,21 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         sourceId: String,
         isAnime: Boolean,
         media: String
+    ): String = getDetail(sourceId, isAnime, media, null)
+
+    override suspend fun getDetail(
+        sourceId: String,
+        isAnime: Boolean,
+        media: String,
+        sourcePlugin: String?,
     ): String {
         val mediaMap: Map<String, Any?> = decode(media)
+        val resolvedPlugin = (sourcePlugin?.takeIf { it.isNotBlank() }) ?: (mediaMap["sourcePlugin"] as? String)
+        val url = (mediaMap["url"] as? String)?.takeIf { it.isNotBlank() }
+            ?: error("Missing media url for getDetail ($sourceId)")
         return mapper.writeValueAsString(
-            methods(sourceId, mediaMap["sourcePlugin"] as? String)
-                .getDetails(mediaMap["url"] as String)
+            methods(sourceId, resolvedPlugin)
+                .getDetails(url)
         )
     }
 
@@ -197,11 +266,21 @@ class CloudStreamExtensionApi : ExtensionApi, ExtensionBridgeApi{
         sourceId: String,
         isAnime: Boolean,
         episode: String
+    ): String = getVideoList(sourceId, isAnime, episode, null)
+
+    override suspend fun getVideoList(
+        sourceId: String,
+        isAnime: Boolean,
+        episode: String,
+        sourcePlugin: String?,
     ): String {
         val epMap = decode(episode)
+        val resolvedPlugin = (sourcePlugin?.takeIf { it.isNotBlank() }) ?: (epMap["sourcePlugin"] as? String)
+        val url = (epMap["url"] as? String)?.takeIf { it.isNotBlank() }
+            ?: error("Missing episode url for getVideoList ($sourceId)")
         return mapper.writeValueAsString(
-            methods(sourceId, epMap["sourcePlugin"] as? String)
-                .loadLinks(epMap["url"] as String)
+            methods(sourceId, resolvedPlugin)
+                .loadLinks(url)
         )
     }
 }

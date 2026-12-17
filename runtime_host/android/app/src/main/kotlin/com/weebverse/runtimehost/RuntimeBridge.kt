@@ -1433,6 +1433,8 @@ object RuntimeBridge {
         sourcePlugin: String? = null,
     ): Map<String, Any?> {
         val provider = resolveCsProvider(apiName, sourcePlugin) ?: return mapOf("url" to null)
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return mapOf("url" to null)
         val mappedSync = when (syncName.trim().lowercase()) {
             "imdb" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Imdb
             "simkl" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Simkl
@@ -1442,12 +1444,36 @@ object RuntimeBridge {
             "kitsu" -> com.lagradost.cloudstream3.syncproviders.SyncIdName.Kitsu
             else -> return mapOf("url" to null)
         }
+        val candidates = when (mappedSync) {
+            com.lagradost.cloudstream3.syncproviders.SyncIdName.Anilist ->
+                if (cleanId.all { it.isDigit() }) {
+                    listOf(cleanId, "https://anilist.co/anime/$cleanId", "anilist.co/anime/$cleanId")
+                } else {
+                    listOf(cleanId)
+                }
+            com.lagradost.cloudstream3.syncproviders.SyncIdName.MyAnimeList ->
+                if (cleanId.all { it.isDigit() }) {
+                    listOf(cleanId, "https://myanimelist.net/anime/$cleanId", "myanimelist.net/anime/$cleanId")
+                } else {
+                    listOf(cleanId)
+                }
+            com.lagradost.cloudstream3.syncproviders.SyncIdName.Imdb ->
+                if (cleanId.startsWith("http", ignoreCase = true)) {
+                    listOf(cleanId)
+                } else {
+                    listOf(cleanId, "https://www.imdb.com/title/$cleanId/")
+                }
+            else -> listOf(cleanId)
+        }
         val url = runBlocking {
-            if (provider.supportedSyncNames.contains(mappedSync)) {
-                runCatching { provider.getLoadUrl(mappedSync, id) }.getOrNull()
-            } else {
-                null
+            if (!provider.supportedSyncNames.contains(mappedSync)) return@runBlocking null
+            for (candidate in candidates) {
+                val resolved = runCatching { provider.getLoadUrl(mappedSync, candidate) }.getOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && it != "about:blank" }
+                if (resolved != null) return@runBlocking resolved
             }
+            null
         }
         return mapOf("url" to url)
     }
