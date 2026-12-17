@@ -15,6 +15,8 @@ export './Models/Source.dart';
 export './Models/SourcePreference.dart';
 export './Models/Video.dart';
 // maybe needed sometimes
+export './Services/CloudStream/CloudStreamAndroid/Models/CloudStreamSource.dart';
+export './Services/CloudStream/CloudStreamDesktop/Models/Source.dart';
 export './Services/Mangayomi/Models/Source.dart';
 export './Services/LnReader/Models/Source.dart';
 export './WeebVerseBridge.dart';

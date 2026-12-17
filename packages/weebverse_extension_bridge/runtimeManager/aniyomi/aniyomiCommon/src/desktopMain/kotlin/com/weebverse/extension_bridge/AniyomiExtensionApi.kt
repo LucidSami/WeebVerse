@@ -94,20 +94,31 @@ actual object PlatformInit {
     @SuppressLint("RestrictedApi")
 
     actual suspend fun getPreference(sourceId: String, isAnime: Boolean): String {
-        val source = media(sourceId, isAnime)
+        val source = try {
+            media(sourceId, isAnime)
+        } catch (_: Throwable) {
+            return encode(emptyList<Map<String, Any?>>())
+        }
 
         val prefs = source.getSourcePreferences()
 
         val screen = PreferenceScreen(context)
         screen.sharedPreferences = prefs
 
-        source.setupPreferenceScreen(screen)
+        try {
+            source.setupPreferenceScreen(screen)
+        } catch (_: Throwable) {
+            if (screen.preferences.isEmpty()) {
+                return encode(emptyList<Map<String, Any?>>())
+            }
+        }
 
         preferenceScreenMap[sourceId] = screen
 
-        val result = screen.preferences.mapIndexed { index, pref ->
+        val result = screen.preferences.mapIndexedNotNull { index, pref ->
 
             val key = pref.key
+            if (key.isNullOrBlank()) return@mapIndexedNotNull null
 
             val value = try {
                 pref.currentValue

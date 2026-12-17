@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:weebverse/Functions/Function.dart';
 import 'package:weebverse/Preferences/IsarDataClasses/MediaSettings/MediaSettings.dart';
 import 'package:weebverse/Preferences/PrefManager.dart';
-import 'package:weebverse_extension_bridge/Services/CloudStream/CloudStreamAndroid/Models/CloudStreamSource.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
@@ -14,6 +13,7 @@ import '../../Animation/ScaleAnimation.dart';
 import '../../DataClass/Media.dart';
 import '../../Screens/Anime/Player/Player.dart';
 import '../../Screens/Detail/Tabs/Watch/Functions/CloudflareHelper.dart';
+import '../../Screens/Extensions/ExtensionSettings/SourcePreferenceScreen.dart';
 import '../../Widgets/CustomBottomDialog.dart';
 import 'EpisodeCompactViewHolder.dart';
 import 'EpisodeGridViewHolder.dart';
@@ -1269,11 +1269,8 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
                         children: [
                           if (hasNativeSettings)
                             FilledButton.tonalIcon(
-                              onPressed: () async {
-                                final methods = widget.source.methods
-                                    as CloudStreamSourceMethods;
-                                await methods.openNativeSettings();
-                              },
+                              onPressed: () =>
+                                  openExtensionSettings(context, widget.source),
                               icon: const Icon(Icons.settings_rounded),
                               label: const Text("Extension Settings"),
                             ),

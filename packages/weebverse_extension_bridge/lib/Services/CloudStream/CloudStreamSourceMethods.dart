@@ -352,6 +352,8 @@ class CloudStreamSourceMethods<T extends Source>
 
   Future<bool> openNativeSettings() async {
     if (!Platform.isAndroid) return false;
+    final src = source;
+    if (src is CSource && !src.hasSettings) return false;
     try {
       final result = await const MethodChannel('cloudstreamExtensionBridge').invokeMethod<bool>('openSettings', {
         'pluginName': source.name ?? source.id ?? '',

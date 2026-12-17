@@ -543,63 +543,75 @@ var extension = pluginInstance;
 
   @override
   Future<List<SourcePreference>> getPreference() async {
-    await _ensureInit();
-    final raw = _call<dynamic>('pluginSettings', null);
-    if (raw is! Map) return const [];
+    try {
+      await _ensureInit();
+      final raw = _call<dynamic>('pluginSettings', null);
+      if (raw is! Map) return const [];
 
-    final prefs = <SourcePreference>[];
-    raw.forEach((key, value) {
-      if (value is! Map) return;
-      final label = value['label']?.toString() ?? key.toString();
-      final type = value['type']?.toString() ?? 'Text';
-      final current = value['value'];
+      final prefs = <SourcePreference>[];
+      raw.forEach((key, value) {
+        if (value is! Map) return;
+        final label = value['label']?.toString() ?? key.toString();
+        final type = value['type']?.toString() ?? 'Text';
+        final current = value['value'];
 
-      switch (type) {
-        case 'Switch':
-          prefs.add(
-            SourcePreference(
-              key: key.toString(),
-              type: 'switch',
-              switchPreferenceCompat: SwitchPreferenceCompat(
-                title: label,
-                value: current == true,
+        switch (type) {
+          case 'Switch':
+            prefs.add(
+              SourcePreference(
+                key: key.toString(),
+                type: 'switch',
+                switchPreferenceCompat: SwitchPreferenceCompat(
+                  title: label,
+                  value: current == true,
+                ),
               ),
-            ),
-          );
-          break;
-        case 'Select':
-          final options = (value['options'] as List?) ?? const [];
-          prefs.add(
-            SourcePreference(
-              key: key.toString(),
-              type: 'list',
-              listPreference: ListPreference(
-                title: label,
-                value: current?.toString(),
-                entries: options
-                    .map((o) => (o as Map)['label']?.toString() ?? '')
-                    .toList(),
-                entryValues: options
-                    .map((o) => (o as Map)['value']?.toString() ?? '')
-                    .toList(),
+            );
+            break;
+          case 'Select':
+            final options = (value['options'] as List?) ?? const [];
+            final entries = <String>[];
+            final entryValues = <String>[];
+            for (final o in options) {
+              if (o is Map) {
+                entries.add(o['label']?.toString() ?? '');
+                entryValues.add(o['value']?.toString() ?? '');
+              } else if (o != null) {
+                final text = o.toString();
+                entries.add(text);
+                entryValues.add(text);
+              }
+            }
+            prefs.add(
+              SourcePreference(
+                key: key.toString(),
+                type: 'list',
+                listPreference: ListPreference(
+                  title: label,
+                  value: current?.toString(),
+                  entries: entries,
+                  entryValues: entryValues,
+                ),
               ),
-            ),
-          );
-          break;
-        default:
-          prefs.add(
-            SourcePreference(
-              key: key.toString(),
-              type: 'text',
-              editTextPreference: EditTextPreference(
-                title: label,
-                value: current?.toString(),
+            );
+            break;
+          default:
+            prefs.add(
+              SourcePreference(
+                key: key.toString(),
+                type: 'text',
+                editTextPreference: EditTextPreference(
+                  title: label,
+                  value: current?.toString(),
+                ),
               ),
-            ),
-          );
-      }
-    });
-    return prefs;
+            );
+        }
+      });
+      return prefs;
+    } catch (_) {
+      return const [];
+    }
   }
 
   @override

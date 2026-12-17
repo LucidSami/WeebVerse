@@ -280,10 +280,13 @@ class MangayomiSourceMethods implements SourceMethods {
     }
 
     try {
+      final sourceId = source.id;
+      if (sourceId == null) return [];
       final data = getSourcePreference(
         source: source,
       )
-          .map((e) => getSourcePreferenceEntry(e.key!, source.id!))
+          .where((e) => e.key != null)
+          .map((e) => getSourcePreferenceEntry(e.key!, sourceId))
           .whereType<SourcePreference>()
           .toList();
       return data

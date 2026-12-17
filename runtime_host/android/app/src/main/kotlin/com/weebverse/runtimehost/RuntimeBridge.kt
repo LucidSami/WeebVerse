@@ -1032,46 +1032,53 @@ object RuntimeBridge {
 
         fun walk(group: androidx.preference.PreferenceGroup) {
             for (i in 0 until group.preferenceCount) {
-                val p = group.getPreference(i)
-                store[p.key] = PrefHandlers(p, p.onPreferenceClickListener, p.onPreferenceChangeListener)
+                val p = group.getPreference(i) ?: continue
+                val prefKey = p.key
+                if (!prefKey.isNullOrBlank()) {
+                    store[prefKey] = PrefHandlers(p, p.onPreferenceClickListener, p.onPreferenceChangeListener)
 
-                val map = mutableMapOf(
-                    "key" to p.key,
-                    "title" to p.title?.toString(),
-                    "summary" to p.summary?.toString(),
-                    "enabled" to p.isEnabled,
-                    "type" to when (p) {
-                        is androidx.preference.ListPreference -> "list"
-                        is androidx.preference.MultiSelectListPreference -> "multi_select"
-                        is androidx.preference.SwitchPreferenceCompat -> "switch"
-                        is androidx.preference.EditTextPreference -> "text"
-                        is androidx.preference.CheckBoxPreference -> "checkbox"
-                        else -> "other"
-                    },
-                    "value" to when (p) {
-                        is androidx.preference.ListPreference -> p.value
-                        is androidx.preference.MultiSelectListPreference -> p.values.toList()
-                        is androidx.preference.SwitchPreferenceCompat -> p.isChecked
-                        is androidx.preference.EditTextPreference -> p.text
-                        is androidx.preference.CheckBoxPreference -> p.isChecked
-                        else -> null
+                    val map = mutableMapOf(
+                        "key" to prefKey,
+                        "title" to p.title?.toString(),
+                        "summary" to p.summary?.toString(),
+                        "enabled" to p.isEnabled,
+                        "type" to when (p) {
+                            is androidx.preference.ListPreference -> "list"
+                            is androidx.preference.MultiSelectListPreference -> "multi_select"
+                            is androidx.preference.SwitchPreferenceCompat -> "switch"
+                            is androidx.preference.EditTextPreference -> "text"
+                            is androidx.preference.CheckBoxPreference -> "checkbox"
+                            else -> "other"
+                        },
+                        "value" to when (p) {
+                            is androidx.preference.ListPreference -> p.value
+                            is androidx.preference.MultiSelectListPreference -> p.values?.toList() ?: emptyList<String>()
+                            is androidx.preference.SwitchPreferenceCompat -> p.isChecked
+                            is androidx.preference.EditTextPreference -> p.text
+                            is androidx.preference.CheckBoxPreference -> p.isChecked
+                            else -> null
+                        }
+                    )
+
+                    if (p is androidx.preference.ListPreference) {
+                        map["entries"] = p.entries?.map { it.toString() }
+                        map["entryValues"] = p.entryValues?.map { it.toString() }
+                    } else if (p is androidx.preference.MultiSelectListPreference) {
+                        map["entries"] = p.entries?.map { it.toString() }
+                        map["entryValues"] = p.entryValues?.map { it.toString() }
                     }
-                )
 
-                if (p is androidx.preference.ListPreference) {
-                    map["entries"] = p.entries?.map { it.toString() }
-                    map["entryValues"] = p.entryValues?.map { it.toString() }
-                } else if (p is androidx.preference.MultiSelectListPreference) {
-                    map["entries"] = p.entries?.map { it.toString() }
-                    map["entryValues"] = p.entryValues?.map { it.toString() }
+                    list += map
                 }
-
-                list += map
-                if (p is androidx.preference.PreferenceCategory) walk(p)
+                if (p is androidx.preference.PreferenceGroup) walk(p)
             }
         }
 
-        walk(screen)
+        try {
+            walk(screen)
+        } catch (t: Throwable) {
+            android.util.Log.w("RuntimeBridge", "Walking preferences failed for source $sourceId: $t")
+        }
         list
     }
 
@@ -1094,10 +1101,14 @@ object RuntimeBridge {
             value
         }
 
-        if (actualAction == "click") {
-            handler.click?.onPreferenceClick(pref)
-        } else {
-            handler.change?.onPreferenceChange(pref, actualValue)
+        try {
+            if (actualAction == "click") {
+                handler.click?.onPreferenceClick(pref)
+            } else {
+                handler.change?.onPreferenceChange(pref, actualValue)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("RuntimeBridge", "Preference listener error for $sourceId/$key: $t")
         }
 
         val prefs = context.getSharedPreferences("source_$sourceId", Context.MODE_PRIVATE)
@@ -1105,17 +1116,17 @@ object RuntimeBridge {
 
         when (pref) {
             is androidx.preference.SwitchPreferenceCompat -> {
-                val b = value as Boolean
+                val b = value as? Boolean ?: return@runBlocking false
                 pref.isChecked = b
                 editor.putBoolean(key, b)
             }
             is androidx.preference.ListPreference -> {
-                val s = value as String
+                val s = value as? String ?: value?.toString() ?: return@runBlocking false
                 pref.value = s
                 editor.putString(key, s)
             }
             is androidx.preference.EditTextPreference -> {
-                val s = value as String
+                val s = value as? String ?: value?.toString() ?: return@runBlocking false
                 pref.text = s
                 editor.putString(key, s)
             }
@@ -1129,7 +1140,7 @@ object RuntimeBridge {
                 editor.putStringSet(key, newSet)
             }
             is androidx.preference.CheckBoxPreference -> {
-                val b = value as Boolean
+                val b = value as? Boolean ?: return@runBlocking false
                 pref.isChecked = b
                 editor.putBoolean(key, b)
             }
@@ -1346,6 +1357,7 @@ object RuntimeBridge {
                 ?: csMetadataRegistry.values.firstOrNull {
                     it.sourcePlugin == sourcePlugin && (
                         it.name.equals(pluginName, ignoreCase = true) ||
+                            it.id.equals(pluginName, ignoreCase = true) ||
                             it.internalName?.equals(pluginName, ignoreCase = true) == true
                         )
                 }
@@ -1356,24 +1368,37 @@ object RuntimeBridge {
             ?: csMetadataRegistry[pluginName]
             ?: csMetadataRegistry.values.firstOrNull {
                 it.name.equals(pluginName, ignoreCase = true) ||
+                    it.id.equals(pluginName, ignoreCase = true) ||
                     it.internalName?.equals(pluginName, ignoreCase = true) == true
             }
-            ?: return false
-        val pluginInstance = PluginManager.plugins[meta.sourcePlugin]
+        val pluginKey = meta?.sourcePlugin ?: sourcePlugin
+        val pluginInstance = pluginKey?.let { PluginManager.plugins[it] }
         val plugin = pluginInstance as? com.lagradost.cloudstream3.plugins.Plugin ?: return false
         val openSettingsFn = plugin.openSettings ?: return false
 
         val realAppCompat = resolveAppCompatActivity(context)
-        val act = realAppCompat
-            ?: com.lagradost.cloudstream3.plugins.AppCompatActivityWrapper(resolveActivity(context) ?: context)
+        val liveActivity = realAppCompat ?: resolveActivity(context)
+        if (liveActivity == null || liveActivity.isFinishing || liveActivity.isDestroyed) {
+            Log.w(TAG, "Cannot open settings for $pluginName: no active live Activity")
+            return false
+        }
+        if (realAppCompat != null && realAppCompat.supportFragmentManager.isStateSaved) {
+            Log.w(TAG, "Cannot open settings for $pluginName: FragmentManager state already saved")
+            return false
+        }
 
+        val act: Activity = realAppCompat ?: com.lagradost.cloudstream3.plugins.AppCompatActivityWrapper(liveActivity)
+
+        val appCtx = liveActivity.applicationContext ?: liveActivity
+        com.lagradost.cloudstream3.AcraApplication.context = appCtx
+        com.lagradost.cloudstream3.CloudStreamApp.context = appCtx
         com.lagradost.cloudstream3.MainActivity.activity = act
         com.lagradost.cloudstream3.MainActivity.context = act
 
         if (realAppCompat == null) {
             try {
                 val styleClass = Class.forName("com.google.android.material.R\$style")
-                val field = styleClass.getField("Theme_MaterialComponents_DayNight_NoActionBar")
+                val field = styleClass.getField("Theme_Material3_Dark_NoActionBar")
                 val themeId = field.getInt(null)
                 act.setTheme(themeId)
             } catch (e: Throwable) {

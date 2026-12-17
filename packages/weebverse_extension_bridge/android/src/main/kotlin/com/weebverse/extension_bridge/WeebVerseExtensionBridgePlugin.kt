@@ -874,19 +874,29 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                             args["parameters"] as? Map<String, Any?>)
                     }
                     "getPreference" -> {
-                        val args = call.arguments as Map<*, *>
-                        call("aniyomiGetPreference", ctx,
-                            args["sourceId"] as String,
-                            args["isAnime"] as Boolean)
+                        val args = call.arguments as? Map<*, *>
+                        val sourceId = args?.get("sourceId") as? String ?: ""
+                        val isAnime = args?.get("isAnime") as? Boolean ?: true
+                        if (sourceId.isBlank()) {
+                            emptyList<Map<String, Any?>>()
+                        } else {
+                            call("aniyomiGetPreference", ctx, sourceId, isAnime)
+                        }
                     }
                     "saveSourcePreference" -> {
-                        val args = call.arguments as Map<*, *>
-                        val unwrapped = unwrapPreferenceValue(args["value"])
-                        call("aniyomiSavePreference", ctx,
-                            args["sourceId"] as String,
-                            args["key"] as String,
-                            args["action"] as? String,
-                            unwrapped)
+                        val args = call.arguments as? Map<*, *>
+                        val sourceId = args?.get("sourceId") as? String ?: ""
+                        val key = args?.get("key") as? String ?: ""
+                        if (sourceId.isBlank() || key.isBlank()) {
+                            false
+                        } else {
+                            val unwrapped = unwrapPreferenceValue(args?.get("value"))
+                            call("aniyomiSavePreference", ctx,
+                                sourceId,
+                                key,
+                                args?.get("action") as? String,
+                                unwrapped)
+                        }
                     }
                     else -> { withContext(Dispatchers.Main) { result.notImplemented() }; return@launch }
                 }
@@ -1068,9 +1078,13 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                             ?: (call.arguments as? Map<*, *>)?.get("pluginName") as? String ?: ""
                         val sourcePlugin = call.argument<String>("sourcePlugin")
                             ?: (call.arguments as? Map<*, *>)?.get("sourcePlugin") as? String
-                        val settingsActivity = activity ?: ctx
                         withContext(Dispatchers.Main) {
-                            call("csOpenSettings", settingsActivity, pluginName, sourcePlugin)
+                            val currentAct = activity
+                            if (currentAct != null && (currentAct.isFinishing || currentAct.isDestroyed)) {
+                                false
+                            } else {
+                                call("csOpenSettings", currentAct ?: ctx, pluginName, sourcePlugin)
+                            }
                         }
                     }
                     else -> { withContext(Dispatchers.Main) { result.notImplemented() }; return@launch }

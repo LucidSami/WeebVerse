@@ -1,13 +1,9 @@
-import 'dart:io';
-
 import 'package:weebverse/Preferences/IsarDataClasses/MediaSettings/MediaSettings.dart';
-import 'package:weebverse_extension_bridge/Services/CloudStream/CloudStreamAndroid/Models/CloudStreamSource.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../../../../DataClass/Media.dart';
-import '../../../../../Functions/Function.dart';
 import '../../../../../Widgets/CustomBottomDialog.dart';
 import '../../../../../Widgets/DropdownMenu.dart';
 import '../../../../Extensions/ExtensionSettings/SourcePreferenceScreen.dart';
@@ -330,25 +326,6 @@ class _SourceSelectionState extends State<SourceSelector> {
     );
   }
 
-  Future<void> loadPreferences(Source source) async {
-    if (Platform.isAndroid &&
-        source is CSource &&
-        source.hasSettings &&
-        source.methods is CloudStreamSourceMethods) {
-      final opened =
-          await (source.methods as CloudStreamSourceMethods).openNativeSettings();
-      if (opened) return;
-    }
-    var preference = await source.methods.getPreference();
-    if (preference.isEmpty) {
-      snackString("Source doesn't have any settings");
-      return;
-    }
-    if (mounted) {
-      navigateToPage(
-        context,
-        SourcePreferenceScreen(source: source, preference: preference),
-      );
-    }
-  }
+  Future<void> loadPreferences(Source source) =>
+      openExtensionSettings(context, source);
 }

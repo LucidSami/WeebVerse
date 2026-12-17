@@ -578,36 +578,15 @@ class _ExtensionListState extends State<ExtensionList> {
           padding: const EdgeInsets.all(6),
           constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
           visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.settings_rounded, size: 20),
+          icon: Icon(
+            Icons.settings_rounded,
+            size: 20,
+            color: (source is CSource && !source.hasSettings)
+                ? Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.38)
+                : null,
+          ),
           tooltip: 'Settings',
-          onPressed: () async {
-            try {
-              final methods = source.methods;
-              if (methods is CloudStreamSourceMethods) {
-                final opened = await methods.openNativeSettings();
-                if (!opened) {
-                  snackString("Source doesn't have any settings");
-                }
-                return;
-              }
-
-              final preference = await methods.getPreference();
-
-              if (preference.isEmpty) {
-                snackString("Source doesn't have any settings");
-                return;
-              }
-
-              if (!mounted) return;
-
-              navigateToPage(
-                context,
-                SourcePreferenceScreen(source: source, preference: preference),
-              );
-            } catch (e) {
-              snackString("Failed to load settings: $e");
-            }
-          },
+          onPressed: () => openExtensionSettings(context, source),
         ),
         Padding(
           padding: const EdgeInsets.only(left: 4),

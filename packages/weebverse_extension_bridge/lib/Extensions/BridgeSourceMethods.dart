@@ -112,14 +112,23 @@ abstract class BridgeSourceMethods<T extends Source> extends SourceMethods {
 
   @override
   Future<List<SourcePreference>> getPreference() async {
-    final result = await bridge.call<List<dynamic>>('getPreference', {
-      'sourceId': source.id,
-      'isAnime': isAnime,
-    });
+    try {
+      final result = await bridge.call<List<dynamic>>('getPreference', {
+        'sourceId': source.id,
+        'isAnime': isAnime,
+      });
 
-    return result
-        .map((e) => mapToSourcePreference(Map<String, dynamic>.from(e)))
-        .toList();
+      final prefs = <SourcePreference>[];
+      for (final item in result) {
+        if (item is Map) {
+          prefs.add(mapToSourcePreference(Map<String, dynamic>.from(item)));
+        }
+      }
+      return prefs;
+    } catch (e) {
+      debugPrint('BridgeSourceMethods getPreference error: $e');
+      return const [];
+    }
   }
 
   @override

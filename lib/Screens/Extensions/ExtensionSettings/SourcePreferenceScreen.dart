@@ -1,7 +1,41 @@
+import 'package:weebverse/Functions/Function.dart';
 import 'package:weebverse/Widgets/AlertDialogBuilder.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+
+/// Opens native or Flutter settings for [source], showing a non-crashing message when unavailable.
+Future<void> openExtensionSettings(BuildContext context, Source source) async {
+  try {
+    final methods = source.methods;
+    if (methods is CloudStreamSourceMethods) {
+      if (source is CSource && !source.hasSettings) {
+        snackString("Source doesn't have any settings");
+        return;
+      }
+      final opened = await methods.openNativeSettings();
+      if (!opened) {
+        snackString("Source doesn't have any settings");
+      }
+      return;
+    }
+
+    final preference = await methods.getPreference();
+    if (preference.isEmpty) {
+      snackString("Source doesn't have any settings");
+      return;
+    }
+
+    if (!context.mounted) return;
+
+    navigateToPage(
+      context,
+      SourcePreferenceScreen(source: source, preference: preference),
+    );
+  } catch (e) {
+    snackString("Failed to load settings: $e");
+  }
+}
 
 class SourcePreferenceScreen extends StatefulWidget {
   final Source source;
@@ -27,8 +61,16 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
   }
 
   Future<void> loadPreferences() async {
-    preference.value = await widget.source.methods.getPreference();
-    setState(() {});
+    try {
+      final loaded = await widget.source.methods.getPreference();
+      if (!mounted) return;
+      preference.value = loaded;
+      setState(() {});
+    } catch (_) {
+      if (!mounted) return;
+      preference.value = const [];
+      setState(() {});
+    }
   }
 
   @override
