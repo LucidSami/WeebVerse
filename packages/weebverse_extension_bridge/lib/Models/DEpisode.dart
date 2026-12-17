@@ -41,6 +41,22 @@ class DEpisode {
     this.servers,
   });
 
+  static String? formatRating(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final lower = trimmed.toLowerCase();
+    if (lower == 'null' || lower == 'nan' || lower == 'infinity') {
+      return null;
+    }
+    final parsed = double.tryParse(trimmed);
+    if (parsed != null) {
+      if (!parsed.isFinite || parsed <= 0) return null;
+      return parsed.toStringAsFixed(1);
+    }
+    return trimmed;
+  }
+
   static String _formatEpisodeNumber(dynamic raw) {
     if (raw == null) return '';
     final parsed = double.tryParse(raw.toString().trim());
@@ -96,7 +112,7 @@ class DEpisode {
           json['episodeNumber']?.toString() ??
           episodeStr,
       memo: json['memo']?.toString(),
-      rating: json['rating']?.toString(),
+      rating: formatRating(json['rating']?.toString()),
       runTime: (json['runTime'] ?? json['runtime']) is num
           ? ((json['runTime'] ?? json['runtime']) as num).toInt()
           : int.tryParse((json['runTime'] ?? json['runtime'])?.toString() ?? ''),
@@ -148,7 +164,7 @@ class DEpisode {
       filler: json['filler'] as bool?,
       episodeNumber: formattedNum.isNotEmpty ? formattedNum : '1',
       originalEpisodeNumber: rawNum.toString(),
-      rating: json['rating']?.toString(),
+      rating: formatRating(json['rating']?.toString()),
       runTime: parsedRunTime,
     );
   }

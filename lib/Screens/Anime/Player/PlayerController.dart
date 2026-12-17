@@ -28,6 +28,23 @@ import '../../../Services/MediaService.dart';
 import '../../Settings/SettingsPlayerScreen.dart';
 import 'Player.dart';
 
+String resolvePlayerSubtitleText(m.Media media, v.Video currentQuality) {
+  final movieName = media.mainName().trim();
+  if (media.isSimklMovie) {
+    final serverLabel = (currentQuality.title ?? currentQuality.quality).trim();
+    if (serverLabel.isNotEmpty &&
+        serverLabel.toLowerCase() != movieName.toLowerCase()) {
+      return serverLabel;
+    }
+    final runtime = media.runtimeMinutes;
+    if (runtime != null && runtime > 0) {
+      return 'Movie • ${runtime}m';
+    }
+    return 'Movie';
+  }
+  return movieName;
+}
+
 class PlayerController extends StatefulWidget {
   final MediaPlayerState player;
 
@@ -605,7 +622,7 @@ class _PlayerControllerState extends State<PlayerController> {
                 Container(
                   alignment: Alignment.topLeft,
                   child: Text(
-                    media.mainName(),
+                    resolvePlayerSubtitleText(media, currentQuality),
                     style: const TextStyle(
                       color: Color.fromARGB(255, 190, 190, 190),
                       fontSize: 13,
@@ -1241,7 +1258,9 @@ class _PlayerControllerState extends State<PlayerController> {
                       Get.back();
                       return;
                     }
-                    currentQuality = videos[index];
+                    setState(() {
+                      currentQuality = videos[index];
+                    });
                     saveCustomData(
                       lastSourceKey,
                       currentQuality.title ?? currentQuality.quality,

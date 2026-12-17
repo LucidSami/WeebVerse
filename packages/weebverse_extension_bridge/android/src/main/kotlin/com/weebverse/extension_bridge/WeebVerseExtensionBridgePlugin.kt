@@ -1066,9 +1066,11 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                     "openSettings" -> {
                         val pluginName = call.argument<String>("pluginName")
                             ?: (call.arguments as? Map<*, *>)?.get("pluginName") as? String ?: ""
+                        val sourcePlugin = call.argument<String>("sourcePlugin")
+                            ?: (call.arguments as? Map<*, *>)?.get("sourcePlugin") as? String
                         val settingsActivity = activity ?: ctx
                         withContext(Dispatchers.Main) {
-                            call("csOpenSettings", settingsActivity, pluginName)
+                            call("csOpenSettings", settingsActivity, pluginName, sourcePlugin)
                         }
                     }
                     else -> { withContext(Dispatchers.Main) { result.notImplemented() }; return@launch }

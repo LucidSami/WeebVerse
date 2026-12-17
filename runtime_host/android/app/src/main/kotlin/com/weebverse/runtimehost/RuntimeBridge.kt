@@ -1334,8 +1334,26 @@ object RuntimeBridge {
         return null
     }
 
-    fun csOpenSettings(context: Context, pluginName: String): Boolean {
-        val meta = csMetadataRegistry[pluginName]
+    @JvmStatic
+    @JvmOverloads
+    fun csOpenSettings(
+        context: Context,
+        pluginName: String,
+        sourcePlugin: String? = null,
+    ): Boolean {
+        val meta = (if (!sourcePlugin.isNullOrBlank()) {
+            csMetadataRegistry["$sourcePlugin|$pluginName"]
+                ?: csMetadataRegistry.values.firstOrNull {
+                    it.sourcePlugin == sourcePlugin && (
+                        it.name.equals(pluginName, ignoreCase = true) ||
+                            it.internalName?.equals(pluginName, ignoreCase = true) == true
+                        )
+                }
+                ?: csMetadataRegistry.values.firstOrNull { it.sourcePlugin == sourcePlugin }
+        } else {
+            null
+        })
+            ?: csMetadataRegistry[pluginName]
             ?: csMetadataRegistry.values.firstOrNull {
                 it.name.equals(pluginName, ignoreCase = true) ||
                     it.internalName?.equals(pluginName, ignoreCase = true) == true
@@ -1345,19 +1363,22 @@ object RuntimeBridge {
         val plugin = pluginInstance as? com.lagradost.cloudstream3.plugins.Plugin ?: return false
         val openSettingsFn = plugin.openSettings ?: return false
 
-        val act = resolveAppCompatActivity(context)
+        val realAppCompat = resolveAppCompatActivity(context)
+        val act = realAppCompat
             ?: com.lagradost.cloudstream3.plugins.AppCompatActivityWrapper(resolveActivity(context) ?: context)
 
         com.lagradost.cloudstream3.MainActivity.activity = act
         com.lagradost.cloudstream3.MainActivity.context = act
 
-        try {
-            val styleClass = Class.forName("com.google.android.material.R\$style")
-            val field = styleClass.getField("Theme_MaterialComponents_DayNight_NoActionBar")
-            val themeId = field.getInt(null)
-            act.setTheme(themeId)
-        } catch (e: Throwable) {
-            Log.e(TAG, "Failed to setTheme programmatically via reflection", e)
+        if (realAppCompat == null) {
+            try {
+                val styleClass = Class.forName("com.google.android.material.R\$style")
+                val field = styleClass.getField("Theme_MaterialComponents_DayNight_NoActionBar")
+                val themeId = field.getInt(null)
+                act.setTheme(themeId)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to setTheme programmatically via reflection", e)
+            }
         }
 
         return try {

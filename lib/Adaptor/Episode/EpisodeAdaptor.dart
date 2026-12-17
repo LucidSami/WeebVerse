@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:weebverse/Functions/Function.dart';
 import 'package:weebverse/Preferences/IsarDataClasses/MediaSettings/MediaSettings.dart';
 import 'package:weebverse/Preferences/PrefManager.dart';
+import 'package:weebverse_extension_bridge/Services/CloudStream/CloudStreamAndroid/Models/CloudStreamSource.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
@@ -765,8 +766,11 @@ Stream<List<Video>> _streamVideosForEpisode(
     for (var i = 0; i < targets.length; i++) {
       if (cancelled) break;
       final item = targets[i];
-      final itemTimeout =
-          i == 0 ? const Duration(seconds: 60) : const Duration(seconds: 30);
+      final itemTimeout = i == 0
+          ? (source.methods is CloudStreamSourceMethods
+                ? const Duration(seconds: 90)
+                : const Duration(seconds: 60))
+          : const Duration(seconds: 30);
       var itemEmitted = false;
       Object? itemStreamError;
 
@@ -1226,27 +1230,63 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 24),
             child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.error_outline,
-                    size: 48,
-                    color: theme.error,
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    "No stream servers found for this episode.",
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton.icon(
-                    onPressed: () => _startExtraction(clearCache: true),
-                    icon: const Icon(Icons.refresh),
-                    label: const Text("Retry"),
-                  ),
-                ],
+              child: Builder(
+                builder: (context) {
+                  final src = widget.source;
+                  final hasNativeSettings = src is CSource &&
+                      src.hasSettings &&
+                      src.methods is CloudStreamSourceMethods;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.error_outline,
+                        size: 48,
+                        color: theme.error,
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        "No stream servers found for this episode.",
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      ),
+                      if (hasNativeSettings) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          "This extension has configurable settings (such as login or cookies) that may be required to load servers.",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: theme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          if (hasNativeSettings)
+                            FilledButton.tonalIcon(
+                              onPressed: () async {
+                                final methods = widget.source.methods
+                                    as CloudStreamSourceMethods;
+                                await methods.openNativeSettings();
+                              },
+                              icon: const Icon(Icons.settings_rounded),
+                              label: const Text("Extension Settings"),
+                            ),
+                          ElevatedButton.icon(
+                            onPressed: () => _startExtraction(clearCache: true),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text("Retry"),
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),

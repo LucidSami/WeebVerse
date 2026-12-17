@@ -215,6 +215,13 @@ class MediaPlayerState extends State<MediaPlayer>
         onRendererFallback: (position, reason) {
           unawaited(_switchToMediaKitFallback(position, reason));
         },
+        onPlaybackError: (code, msg) {
+          if (!mounted) return;
+          showControlsTemporarily();
+          snackString(
+            'Stream error ($code): try switching server or MPV in settings',
+          );
+        },
       );
     } else {
       videoPlayerController = MediaKitPlayer(resizeMode, settings);

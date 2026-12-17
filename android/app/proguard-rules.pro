@@ -6,6 +6,8 @@
 -keep class com.google.android.play.core.** { *; }
 
 # Keep necessary AndroidX lifecycle, UI, and preference classes
+-keep class androidx.activity.** { *; }
+-keep class androidx.savedstate.** { *; }
 -keep class androidx.lifecycle.** { *; }
 -keep class androidx.appcompat.** { *; }
 -keep class androidx.fragment.** { *; }

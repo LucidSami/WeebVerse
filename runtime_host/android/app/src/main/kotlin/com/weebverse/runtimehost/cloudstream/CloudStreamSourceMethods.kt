@@ -695,7 +695,9 @@ fun episodeToMap(
         "thumbnail" to ep.posterUrl,
         "description" to ep.description,
         "dateUpload" to ep.date?.toString(),
-        "rating" to ep.score?.toFloat(10)?.toString(),
+        "rating" to ep.score?.toFloat(10)
+            ?.takeIf { it > 0f && it.isFinite() }
+            ?.let { String.format(java.util.Locale.US, "%.1f", it) },
         "runTime" to ep.runTime,
         "scanlator" to (additionalExtra["scanlator"] as? String),
         "filler" to false,

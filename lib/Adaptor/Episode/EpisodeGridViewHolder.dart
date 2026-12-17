@@ -124,7 +124,8 @@ class EpisodeCardView extends StatelessWidget {
   }
 
   Widget _buildEpisodeInfo(BuildContext context) {
-    final hasRating = episode.rating != null && episode.rating!.isNotEmpty;
+    final formattedRating = DEpisode.formatRating(episode.rating);
+    final hasRating = formattedRating != null;
     return Align(
       alignment: Alignment.topLeft,
       child: Padding(
@@ -151,13 +152,17 @@ class EpisodeCardView extends StatelessWidget {
                 children: [
                   const Icon(Icons.star_rounded, size: 14, color: Colors.amber),
                   const SizedBox(width: 2),
-                  Text(
-                    episode.rating!,
-                    style: const TextStyle(
-                      fontFamily: 'Poppins',
-                      fontWeight: FontWeight.bold,
-                      fontSize: 11,
-                      color: Colors.white,
+                  Flexible(
+                    child: Text(
+                      formattedRating,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'Poppins',
+                        fontWeight: FontWeight.bold,
+                        fontSize: 11,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ],

@@ -52,9 +52,10 @@ class EpisodeListView extends StatelessWidget {
   }
 
   Widget _buildEpisodeHeader(BuildContext context, ColorScheme theme) {
-    final hasRating = episode.rating != null && episode.rating!.isNotEmpty;
+    final formattedRating = DEpisode.formatRating(episode.rating);
+    final hasRating = formattedRating != null;
     final hasDate =
-        episode.dateUpload != null && episode.dateUpload!.isNotEmpty;
+        episode.dateUpload != null && episode.dateUpload!.trim().isNotEmpty;
     final isFiller = episode.filler ?? false;
 
     return Row(
@@ -70,12 +71,13 @@ class EpisodeListView extends StatelessWidget {
                 if (isFiller || hasRating || hasDate)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         if (isFiller)
                           Container(
-                            margin: const EdgeInsets.only(right: 6),
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 5, vertical: 1),
                             decoration: BoxDecoration(
@@ -101,7 +103,7 @@ class EpisodeListView extends StatelessWidget {
                                   size: 14, color: Colors.amber),
                               const SizedBox(width: 2),
                               Text(
-                                episode.rating!,
+                                formattedRating,
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.bold,
@@ -109,12 +111,13 @@ class EpisodeListView extends StatelessWidget {
                                   fontFamily: 'Poppins',
                                 ),
                               ),
-                              if (hasDate) const SizedBox(width: 6),
                             ],
                           ),
                         if (hasDate)
                           Text(
                             _formatDateUpload(episode.dateUpload!),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 11,
                               color: theme.onSurface.withOpacity(0.55),

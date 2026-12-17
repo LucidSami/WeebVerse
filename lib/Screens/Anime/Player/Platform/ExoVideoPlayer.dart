@@ -20,11 +20,13 @@ import 'BaseVideoPlayer.dart';
 /// and LTPO frame-rate matching (`Surface.setFrameRate`).
 class ExoVideoPlayer extends BaseVideoPlayer {
   final void Function(Duration position, String reason)? onRendererFallback;
+  final void Function(String code, String message)? onPlaybackError;
 
   ExoVideoPlayer(
     super.resizeMode,
     PlayerSettings super.settings, {
     this.onRendererFallback,
+    this.onPlaybackError,
   }) {
     _resizeWorker = ever<BoxFit>(resizeMode, (fit) {
       _sendResizeMode(_boxFitToMode(fit));
@@ -201,13 +203,17 @@ class ExoVideoPlayer extends BaseVideoPlayer {
             break;
 
           case 'error':
+            final code = event['code']?.toString() ?? 'UNKNOWN';
             final msg = event['message']?.toString() ?? 'ExoPlayer playback error';
             final isRendererError = event['isRendererError'] == true;
             if (isRendererError && !_fallbackTriggered && onRendererFallback != null) {
               _fallbackTriggered = true;
               onRendererFallback!(currentTime.value, msg);
             } else {
-              debugPrint('ExoPlayer error: $msg');
+              isBuffering.value = false;
+              isPlaying.value = false;
+              debugPrint('ExoPlayer error ($code): $msg');
+              onPlaybackError?.call(code, msg);
             }
             break;
         }
@@ -268,12 +274,17 @@ class ExoVideoPlayer extends BaseVideoPlayer {
 
     final lowerUrl = resolvedUrl.toLowerCase();
     final extraType = video.extraData?['type'];
+    final extraTypeStr = extraType?.toString().trim().toUpperCase();
     String? mimeType;
     if (video.extraData?['isM3u8'] == true ||
         extraType == 1 ||
+        extraTypeStr == 'M3U8' ||
         lowerUrl.contains('.m3u8')) {
       mimeType = 'application/x-mpegURL';
-    } else if (extraType == 2 || lowerUrl.contains('.mpd')) {
+    } else if (video.extraData?['isDash'] == true ||
+        extraType == 2 ||
+        extraTypeStr == 'DASH' ||
+        lowerUrl.contains('.mpd')) {
       mimeType = 'application/dash+xml';
     }
 
