@@ -60,6 +60,63 @@ abstract class BaseVideoPlayer extends GetxController {
       topSubtitle.clear();
     }
   }
+
+  static bool isEnglishTrack(v.Track? element) {
+    if (element == null) return false;
+    final label = (element.label ?? '').toLowerCase().trim();
+    final file = (element.file ?? '').toLowerCase().trim();
+    return label.contains('english') ||
+        RegExp(r'\b(eng|en)\b').hasMatch(label) ||
+        file.contains('english') ||
+        file.contains('eng') ||
+        file.endsWith('.en.vtt') ||
+        file.endsWith('.eng.vtt') ||
+        file.endsWith('.en.srt') ||
+        file.endsWith('.eng.srt');
+  }
+
+  static bool _isExternalTrack(v.Track t) {
+    final f = t.file?.trim();
+    return f != null && f.isNotEmpty && int.tryParse(f) == null;
+  }
+
+  /// Picks at most one preferred external subtitle track to attach at player open
+  /// so multi-host aggregators with 50–200+ subtitles don't stall playback startup.
+  static v.Track? selectPreferredExternalSubtitle(List<v.Track>? tracks) {
+    if (tracks == null || tracks.isEmpty) return null;
+    final externalTracks = tracks.where(_isExternalTrack).toList();
+    if (externalTracks.isEmpty) return null;
+
+    return externalTracks.firstWhereOrNull((element) {
+          final label = (element.label ?? '').toLowerCase().trim();
+          return isEnglishTrack(element) &&
+              !label.contains('sign') &&
+              !label.contains('song');
+        }) ??
+        externalTracks.firstWhereOrNull(isEnglishTrack);
+  }
+
+  /// Orders subtitles with English non-sign tracks first, then other English
+  /// tracks, then remaining tracks while preserving relative order.
+  static List<v.Track> sortSubtitlesForDisplay(List<v.Track> tracks) {
+    if (tracks.length <= 1) return List<v.Track>.from(tracks);
+    final engPrimary = <v.Track>[];
+    final engOther = <v.Track>[];
+    final rest = <v.Track>[];
+    for (final t in tracks) {
+      if (isEnglishTrack(t)) {
+        final label = (t.label ?? '').toLowerCase();
+        if (!label.contains('sign') && !label.contains('song')) {
+          engPrimary.add(t);
+        } else {
+          engOther.add(t);
+        }
+      } else {
+        rest.add(t);
+      }
+    }
+    return [...engPrimary, ...engOther, ...rest];
+  }
   Rx<double> currentSpeed = 1.0.obs;
   Rx<String?> currentSubtitleLanguage = Rx<String?>(null);
   Rx<String?> currentSubtitleUri = Rx<String?>(null);

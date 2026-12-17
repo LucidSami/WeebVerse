@@ -15,6 +15,7 @@ import '../Anilist/Data/fuzzyData.dart';
 import '../Anilist/Data/media.dart' as anilist_api;
 import 'Simkl.dart';
 import 'SimklStrings.dart';
+import 'SimklSyncManager.dart';
 
 class SimklQueries implements Queries {
   static const String homePageCacheKey = 'simkl_home_page';
@@ -402,6 +403,40 @@ class SimklQueries implements Queries {
     return out;
   }
 
+  @visibleForTesting
+  static ({int movies, int episodes}) parseStatsCounts(
+    Map<String, dynamic> stats,
+  ) {
+    final moviesMap = stats['movies'] is Map ? stats['movies'] as Map : null;
+    final movies =
+        _toInt(
+          (moviesMap?['completed'] as Map?)?['count'] ??
+              moviesMap?['watched_count'],
+        ) ??
+        0;
+
+    final tvMap = stats['tv'] is Map ? stats['tv'] as Map : null;
+    int? episodes = _toInt(
+      tvMap?['watched_episodes'] ?? tvMap?['episodes_watched'],
+    );
+    if ((episodes == null || episodes <= 0) && tvMap != null) {
+      var sum = 0;
+      for (final bucket in const ['watching', 'completed', 'hold', 'dropped']) {
+        final b = tvMap[bucket];
+        if (b is Map) {
+          sum +=
+              _toInt(b['watched_episodes_count'] ?? b['watched_episodes']) ??
+              0;
+        }
+      }
+      episodes = sum > 0
+          ? sum
+          : (_toInt((tvMap['completed'] as Map?)?['count']) ?? 0);
+    }
+
+    return (movies: movies, episodes: episodes ?? 0);
+  }
+
   @override
   Future<bool>? getUserData({bool force = false}) async {
     if (Simkl.token.value.isEmpty) return false;
@@ -433,22 +468,13 @@ class SimklQueries implements Queries {
           try {
             final stats = await _postJson('/users/$id/stats');
             if (stats is Map<String, dynamic>) {
-              final movies = _toInt(
-                    (stats['movies'] as Map?)?['completed']?['count'] ??
-                        (stats['movies'] as Map?)?['total_mins'],
-                  ) ??
-                  _toInt((stats['movies'] as Map?)?['watched_count']) ??
-                  0;
-              final shows = _toInt(
-                    (stats['tv'] as Map?)?['watched_episodes'] ??
-                        (stats['tv'] as Map?)?['episodes_watched'],
-                  ) ??
-                  0;
-              Simkl.moviesWatched.value = movies;
-              Simkl.chapterRead = movies;
-              Simkl.episodesWatched = shows;
-              saveData(PrefName.simklMoviesWatched, movies);
-              saveData(PrefName.simklEpisodesWatched, shows);
+              final counts = parseStatsCounts(stats);
+              Simkl.moviesWatched.value = counts.movies;
+              Simkl.chapterRead = counts.movies;
+              Simkl.episodesWatched = counts.episodes;
+              saveData(PrefName.simklMoviesWatched, counts.movies);
+              saveData(PrefName.simklEpisodesWatched, counts.episodes);
+              Simkl.notifyStatsChanged();
             }
           } catch (_) {}
         }
@@ -481,7 +507,9 @@ class SimklQueries implements Queries {
     if (!force) {
       final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(cacheKey);
       if (cached != null) {
-        return Media.fromJson(cached);
+        final decoded = Media.fromJson(cached);
+        SimklSyncManager.instance.applyToMedia(decoded);
+        return decoded;
       }
     }
 
@@ -504,6 +532,7 @@ class SimklQueries implements Queries {
           detailed.simklWatchedEpisodes ??= media.simklWatchedEpisodes;
 
           await _overlayUserListState(detailed);
+          SimklSyncManager.instance.applyToMedia(detailed);
           ApiCacheManager.instance.set(
             cacheKey,
             detailed.toJson(),
@@ -515,6 +544,7 @@ class SimklQueries implements Queries {
     } catch (e) {
       debugPrint('Simkl mediaDetails error: $e');
     }
+    SimklSyncManager.instance.applyToMedia(media);
     return media;
   }
 
@@ -689,7 +719,13 @@ class SimklQueries implements Queries {
             forceSimklType: typeKey,
           );
           if (parsed == null) continue;
-          final key = parsed.userStatus ?? 'PLANNING';
+          SimklSyncManager.instance.applyToMedia(parsed);
+          if (parsed.userStatus == null) continue;
+          final key = parsed.userStatus!;
+          if (key == 'CURRENT') {
+            parsed.cameFromContinue = true;
+            parsed.cameFromHome = true;
+          }
           grouped.putIfAbsent(key, () => []).add(parsed);
         }
         ApiCacheManager.instance.set(

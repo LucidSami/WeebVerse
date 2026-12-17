@@ -5,7 +5,7 @@ import '../../DataClass/Media.dart';
 import '../../Functions/Function.dart';
 import '../../Widgets/CustomBottomDialog.dart';
 import '../../Widgets/DropdownMenu.dart';
-import 'Simkl.dart';
+import 'SimklSyncManager.dart';
 
 class SimklListEditorDialog extends StatefulWidget {
   final Media media;
@@ -93,17 +93,20 @@ class _SimklListEditorDialogState extends State<SimklListEditorDialog> {
     if (_saving) return;
     setState(() => _saving = true);
     final m = widget.media;
-    m.userStatus = _toInternalStatus(_status);
-    m.userScore = _score.round();
+    final nextStatus = _toInternalStatus(_status);
+    final nextScore = _score.round();
+    final nextProgress = m.isSimklMovie
+        ? (nextStatus == 'COMPLETED' ? 1 : 0)
+        : (int.tryParse(_episodeController.text.trim()) ?? 0);
+    final nextSeason = m.isSimklMovie ? m.userSeason : _season;
 
-    if (m.isSimklMovie) {
-      m.userProgress = m.userStatus == 'COMPLETED' ? 1 : 0;
-    } else {
-      m.userSeason = _season;
-      m.userProgress = int.tryParse(_episodeController.text.trim()) ?? 0;
-    }
-
-    final ok = await Simkl.mutations?.editList(m) ?? false;
+    final ok = await SimklSyncManager.instance.syncEditList(
+      m,
+      userStatus: nextStatus,
+      userScore: nextScore,
+      userSeason: nextSeason,
+      userProgress: nextProgress,
+    );
     if (!mounted) return;
     setState(() => _saving = false);
     Navigator.pop(context);
@@ -113,7 +116,7 @@ class _SimklListEditorDialogState extends State<SimklListEditorDialog> {
   Future<void> _delete() async {
     if (_saving) return;
     setState(() => _saving = true);
-    final ok = await Simkl.mutations?.deleteFromList(widget.media) ?? false;
+    final ok = await SimklSyncManager.instance.syncDeleteFromList(widget.media);
     if (!mounted) return;
     setState(() => _saving = false);
     Navigator.pop(context);

@@ -888,6 +888,8 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
   late final String _cacheKey;
 
   StreamSubscription<List<Video>>? _subscription;
+  Timer? _uiThrottleTimer;
+  bool _pendingUiRefresh = false;
   final List<Video> _videos = [];
   final Set<String> _seenKeys = {};
   bool _isLoading = true;
@@ -920,11 +922,34 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
 
   @override
   void dispose() {
+    _uiThrottleTimer?.cancel();
+    _uiThrottleTimer = null;
     unawaited(_subscription?.cancel());
     super.dispose();
   }
 
+  void _scheduleUiRefresh({bool immediate = false}) {
+    if (!mounted) return;
+    if (immediate) {
+      _uiThrottleTimer?.cancel();
+      _uiThrottleTimer = null;
+      _pendingUiRefresh = false;
+      setState(() {});
+      return;
+    }
+    _pendingUiRefresh = true;
+    _uiThrottleTimer ??= Timer(const Duration(milliseconds: 100), () {
+      _uiThrottleTimer = null;
+      if (!mounted || !_pendingUiRefresh) return;
+      _pendingUiRefresh = false;
+      setState(() {});
+    });
+  }
+
   void _startExtraction({bool clearCache = false}) {
+    _uiThrottleTimer?.cancel();
+    _uiThrottleTimer = null;
+    _pendingUiRefresh = false;
     unawaited(_subscription?.cancel());
     if (clearCache) {
       _videoCache.remove(_cacheKey);
@@ -965,9 +990,10 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
     ).listen(
       (batch) {
         if (!mounted) return;
+        final wasEmpty = _videos.isEmpty;
         final added = _applyVideos(batch);
         if (added) {
-          setState(() {});
+          _scheduleUiRefresh(immediate: wasEmpty);
         }
       },
       onError: (Object err) {
@@ -1041,12 +1067,12 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
 
   void _finalizeExtraction() {
     if (!mounted) return;
+    _uiThrottleTimer?.cancel();
+    _uiThrottleTimer = null;
+    _pendingUiRefresh = false;
     if (_videos.isNotEmpty &&
         !_videos.any((v) => _isLocalhostVideoUrl(v.url))) {
-      _videoCache[_cacheKey] = _CachedVideosEntry(
-        List<Video>.from(_videos),
-        DateTime.now(),
-      );
+      _putVideoCache(_cacheKey, List<Video>.from(_videos));
       widget.episode.servers = List<Video>.from(_videos);
     }
 

@@ -53,11 +53,17 @@ class _PlayerControllerState extends State<PlayerController> {
   final chapterText = ''.obs;
   final isFullScreen = false.obs;
   RxBool get isControlsLocked => widget.player.isControlsLocked;
+  late final String _progressKeyPrefix;
   int? currentProgress;
   int? maxProgress;
   StreamSubscription<Duration>? _autoplayTimeSub;
   StreamSubscription<bool>? _completedSub;
   StreamSubscription<Duration>? _progressTimeSub;
+  Worker? _maxTimeWorker;
+  Worker? _subTracksWorker;
+  Worker? _audioTracksWorker;
+  final _isDraggingSlider = false.obs;
+  final _dragSliderValue = 0.0.obs;
 
   LibtorrentAddon? get _torrentAddon {
     if (!Get.isRegistered<AddonManager>()) return null;
@@ -78,7 +84,8 @@ class _PlayerControllerState extends State<PlayerController> {
       context.currentService(listen: false),
     ).getName;
     var epKey = media.episodeProgressKey(currentEpisode);
-    var key = "${media.id}-$epKey-$sourceName";
+    _progressKeyPrefix = "${media.id}-$epKey-$sourceName";
+    var key = _progressKeyPrefix;
 
     videos = widget.player.widget.videos;
     source = widget.player.widget.source;
@@ -104,6 +111,7 @@ class _PlayerControllerState extends State<PlayerController> {
       _cancelControllerSubscriptions();
       controller = widget.player.videoPlayerController;
       controller.listenToPlayerStream();
+      _attachTrackWorkers();
       setTimeStamps();
       setupAutoplay();
     }
@@ -116,30 +124,15 @@ class _PlayerControllerState extends State<PlayerController> {
     _completedSub = null;
     _progressTimeSub?.cancel();
     _progressTimeSub = null;
+    _maxTimeWorker?.dispose();
+    _maxTimeWorker = null;
+    _subTracksWorker?.dispose();
+    _subTracksWorker = null;
+    _audioTracksWorker?.dispose();
+    _audioTracksWorker = null;
   }
 
-  Future<void> _init() async {
-    while (controller.maxTime.value == Duration.zero) {
-      if (!mounted) return;
-      await Future.delayed(const Duration(milliseconds: 100));
-    }
-    if (!mounted) return;
-
-    setTimeStamps();
-    setupAutoplay();
-
-    var list = List<int>.from(
-      loadCustomData<List<int>>("continueAnimeList") ?? [],
-    );
-
-    if (list.contains(media.id)) {
-      list.remove(media.id);
-    }
-
-    list.add(media.id);
-
-    saveCustomData<List<int>>("continueAnimeList", list);
-
+  void _mergeControllerTracks() {
     void processTracks(List<v.Track>? tracks, dynamic controllerTracks) {
       if (tracks == null) return;
       final existingFiles = tracks
@@ -157,7 +150,6 @@ class _PlayerControllerState extends State<PlayerController> {
         final label = track.title != null && track.language != null
             ? "${track.title} (${track.language})"
             : track.title ?? track.language ?? "Unknown";
-        // Avoid duplicating sidecar tracks already present by URI/ID or normalized label
         if (existingFiles.contains(idStr)) continue;
         if (existingLabels.contains(label.toLowerCase()) &&
             existingFiles.any((f) => int.tryParse(f) == null)) {
@@ -173,39 +165,76 @@ class _PlayerControllerState extends State<PlayerController> {
 
     currentQuality.audios ??= [];
     processTracks(currentQuality.audios, controller.audios);
+  }
 
-    bool isEnglish(v.Track? element) {
-      if (element == null) return false;
-      final label = (element.label ?? '').toLowerCase().trim();
-      final file = (element.file ?? '').toLowerCase().trim();
-      return label.contains('english') ||
-          label.contains('eng') ||
-          label == 'en' ||
-          file.contains('english') ||
-          file.contains('eng') ||
-          file.endsWith('.en.vtt') ||
-          file.endsWith('.eng.vtt') ||
-          file.endsWith('.en.srt') ||
-          file.endsWith('.eng.srt');
+  void _attachTrackWorkers() {
+    _subTracksWorker?.dispose();
+    _subTracksWorker = ever(controller.subtitles, (_) {
+      if (mounted) _mergeControllerTracks();
+    });
+    _audioTracksWorker?.dispose();
+    _audioTracksWorker = ever(controller.audios, (_) {
+      if (mounted) _mergeControllerTracks();
+    });
+  }
+
+  Future<void> _waitForValidDuration() async {
+    if (controller.maxTime.value != Duration.zero || !mounted) return;
+    final completer = Completer<void>();
+    _maxTimeWorker?.dispose();
+    _maxTimeWorker = ever<Duration>(controller.maxTime, (d) {
+      if (d != Duration.zero && !completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    if (controller.maxTime.value != Duration.zero && !completer.isCompleted) {
+      completer.complete();
+    }
+    await completer.future;
+    _maxTimeWorker?.dispose();
+    _maxTimeWorker = null;
+  }
+
+  Future<void> _init() async {
+    _attachTrackWorkers();
+    await _waitForValidDuration();
+    if (!mounted) return;
+
+    setTimeStamps();
+    setupAutoplay();
+
+    var list = List<int>.from(
+      loadCustomData<List<int>>("continueAnimeList") ?? [],
+    );
+
+    if (list.contains(media.id)) {
+      list.remove(media.id);
     }
 
-    var defaultSub = currentQuality.subtitles?.firstWhereOrNull(
-      (element) {
-        final label = (element.label ?? '').toLowerCase().trim();
-        return isEnglish(element) &&
-            !label.contains('sign') &&
-            !label.contains('song');
-      },
-    ) ??
-        currentQuality.subtitles?.firstWhereOrNull(
-          (element) => isEnglish(element),
+    list.add(media.id);
+
+    saveCustomData<List<int>>("continueAnimeList", list);
+
+    _mergeControllerTracks();
+
+    if (settings.showSubtitle == true &&
+        (controller.currentSubtitleUri.value == null ||
+            controller.currentSubtitleUri.value!.isEmpty)) {
+      final subs = currentQuality.subtitles ?? const <v.Track>[];
+      var defaultSub = subs.firstWhereOrNull((element) {
+            final label = (element.label ?? '').toLowerCase().trim();
+            return BaseVideoPlayer.isEnglishTrack(element) &&
+                !label.contains('sign') &&
+                !label.contains('song');
+          }) ??
+          subs.firstWhereOrNull(BaseVideoPlayer.isEnglishTrack);
+      if (defaultSub != null) {
+        controller.setSubtitle(
+          defaultSub.file ?? "Unknown",
+          defaultSub.label ?? "",
+          defaultSub.file?.toNullInt() == null,
         );
-    if (defaultSub != null) {
-      controller.setSubtitle(
-        defaultSub.file ?? "Unknown",
-        defaultSub.label ?? "",
-        defaultSub.file?.toNullInt() == null,
-      );
+      }
     }
   }
 
@@ -222,7 +251,10 @@ class _PlayerControllerState extends State<PlayerController> {
       if (episodeAboutToEnd) {
         widget.player.updateProgress();
       }
-      if (episodeAboutToEnd && tryPreLoading && !media.isSimklMovie) {
+      if (episodeAboutToEnd &&
+          tryPreLoading &&
+          settings.autoPlay == true &&
+          !media.isSimklMovie) {
         tryPreLoading = false;
         final episodeList = media.anime?.episodes;
         if (episodeList == null || episodeList.isEmpty) return;
@@ -305,13 +337,8 @@ class _PlayerControllerState extends State<PlayerController> {
   String? _lastSavedKey;
 
   Future<void> _saveProgress(int currentProgress, {bool force = false}) async {
-    if (!mounted) return;
-    var sourceName = MediaService.serviceForMedia(
-      media,
-      context.currentService(listen: false),
-    ).getName;
-    var epKey = media.episodeProgressKey(currentEpisode);
-    var key = "${media.id}-$epKey-$sourceName";
+    if (!force && !mounted) return;
+    final key = _progressKeyPrefix;
     if (!force &&
         _lastSavedKey == key &&
         (currentProgress - _lastSavedProgressSec).abs() < 3) {
@@ -328,7 +355,7 @@ class _PlayerControllerState extends State<PlayerController> {
   void dispose() {
     final pos = controller.currentTime.value.inSeconds;
     if (pos > 0) {
-      _saveProgress(pos, force: true);
+      unawaited(_saveProgress(pos, force: true));
     }
     _cancelControllerSubscriptions();
     super.dispose();
@@ -336,23 +363,32 @@ class _PlayerControllerState extends State<PlayerController> {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Stack(
-        children: [
-          _buildTopControls(),
-          _buildCenterControls(),
-          Column(
-            mainAxisAlignment: MainAxisAlignment.end,
+    return Obx(() {
+      if (widget.player.controlsFullyHidden.value &&
+          !widget.player.showControls.value) {
+        return const SizedBox.shrink();
+      }
+      return Material(
+        type: MaterialType.transparency,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Stack(
             children: [
-              _buildTimeInfo(),
-              Transform.scale(scaleX: 1.01, child: _buildProgressBar()),
-              _buildBottomControls(),
+              _buildCenterControls(),
+              _buildTopControls(),
+              Column(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  _buildTimeInfo(),
+                  Transform.scale(scaleX: 1.01, child: _buildProgressBar()),
+                  _buildBottomControls(),
+                ],
+              ),
             ],
           ),
-        ],
-      ),
-    );
+        ),
+      );
+    });
   }
 
   Future initFullScreen() async =>
@@ -379,10 +415,12 @@ class _PlayerControllerState extends State<PlayerController> {
             children: [
               Text(
                 _formatTime(
-                  controller.currentTime.value == Duration.zero &&
-                          currentProgress != null
-                      ? currentProgress!
-                      : controller.currentTime.value.inSeconds,
+                  _isDraggingSlider.value
+                      ? _dragSliderValue.value.toInt()
+                      : (controller.currentTime.value == Duration.zero &&
+                              currentProgress != null
+                          ? currentProgress!
+                          : controller.currentTime.value.inSeconds),
                 ),
                 style: const TextStyle(color: Colors.white),
               ),
@@ -432,27 +470,29 @@ class _PlayerControllerState extends State<PlayerController> {
   Widget _buildProgressBar() {
     var thumbLess = loadData(PrefName.thumbLessSeekBar);
     return SizedBox(
-      height: 18,
+      height: 24,
       child: Column(
         children: [
-          IgnorePointer(
-            ignoring: isControlsLocked.value,
-            child: Obx(() {
-              final bufferingValue = controller.bufferingTime.value.inSeconds
-                  .toDouble();
-              final currentValue =
-                  controller.currentTime.value == Duration.zero &&
-                      currentProgress != null
-                  ? currentProgress!.toDouble()
-                  : controller.currentTime.value.inSeconds.toDouble();
+          Obx(() {
+            final locked = isControlsLocked.value;
+            final bufferingValue =
+                controller.bufferingTime.value.inSeconds.toDouble();
+            final currentValue = _isDraggingSlider.value
+                ? _dragSliderValue.value
+                : (controller.currentTime.value == Duration.zero &&
+                        currentProgress != null
+                    ? currentProgress!.toDouble()
+                    : controller.currentTime.value.inSeconds.toDouble());
 
-              final maxValue =
-                  controller.maxTime.value == Duration.zero &&
-                      maxProgress != null
-                  ? maxProgress!.toDouble()
-                  : controller.maxTime.value.inSeconds.toDouble();
+            final rawMax = controller.maxTime.value == Duration.zero &&
+                    maxProgress != null
+                ? maxProgress!.toDouble()
+                : controller.maxTime.value.inSeconds.toDouble();
+            final safeMax = rawMax > 0 ? rawMax : 1.0;
 
-              return SliderTheme(
+            return IgnorePointer(
+              ignoring: locked,
+              child: SliderTheme(
                 data: SliderThemeData(
                   trackHeight: thumbLess ? 5.8 : 2,
                   thumbColor: Theme.of(context).colorScheme.primary,
@@ -471,9 +511,8 @@ class _PlayerControllerState extends State<PlayerController> {
                   trackShape: SectionedRoundedRectSliderTrackShape(
                     sections: timeStamps.map((timestamp) {
                       return TrackSection(
-                        start:
-                            timestamp.startTime / (maxValue > 0 ? maxValue : 1),
-                        end: timestamp.endTime / (maxValue > 0 ? maxValue : 1),
+                        start: timestamp.startTime / safeMax,
+                        end: timestamp.endTime / safeMax,
                         color: Theme.of(
                           context,
                         ).colorScheme.inversePrimary.withValues(alpha: 0.65),
@@ -481,16 +520,11 @@ class _PlayerControllerState extends State<PlayerController> {
                     }).toList(),
                     chapters: controller.chapters
                         .where(
-                          (chapter) =>
-                              chapter.startTime /
-                                  (maxValue > 0 ? maxValue : 1) >
-                              0.01,
+                          (chapter) => chapter.startTime / safeMax > 0.01,
                         )
                         .map((chapter) {
                           return TrackChapter(
-                            position:
-                                chapter.startTime /
-                                (maxValue > 0 ? maxValue : 1),
+                            position: chapter.startTime / safeMax,
                           );
                         })
                         .toList(),
@@ -498,20 +532,28 @@ class _PlayerControllerState extends State<PlayerController> {
                 ),
                 child: Slider(
                   min: 0,
-                  max: maxValue > 0 ? maxValue : 1,
-                  value: currentValue.clamp(0.0, maxValue),
-                  secondaryTrackValue: bufferingValue.clamp(0.0, maxValue),
+                  max: safeMax,
+                  value: currentValue.clamp(0.0, safeMax),
+                  secondaryTrackValue: bufferingValue.clamp(0.0, safeMax),
                   secondaryActiveColor: Colors.white,
-                  onChangeEnd: (val) async {
-                    controller.seek(Duration(seconds: val.toInt()));
+                  onChangeStart: (val) {
+                    _isDraggingSlider.value = true;
+                    _dragSliderValue.value = val;
+                    widget.player.setScrubbing(true);
                   },
-                  onChanged: (double value) async {
-                    await controller.seekFast(Duration(seconds: value.toInt()));
+                  onChanged: (double value) {
+                    _dragSliderValue.value = value;
+                  },
+                  onChangeEnd: (val) async {
+                    _dragSliderValue.value = val;
+                    _isDraggingSlider.value = false;
+                    widget.player.setScrubbing(false);
+                    await controller.seek(Duration(seconds: val.toInt()));
                   },
                 ),
-              );
-            }),
-          ),
+              ),
+            );
+          }),
         ],
       ),
     );
@@ -522,13 +564,17 @@ class _PlayerControllerState extends State<PlayerController> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         InkWell(
-          onTap: () => Navigator.pop(context),
+          borderRadius: BorderRadius.circular(20),
+          onTap: () {
+            widget.player.restartHideControlsTimer();
+            Navigator.pop(context);
+          },
           child: const Padding(
-            padding: EdgeInsets.only(top: 5.0),
+            padding: EdgeInsets.all(8.0),
             child: Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 6),
         Expanded(
           child: Obx(() {
             if (isControlsLocked.value) {
@@ -578,13 +624,13 @@ class _PlayerControllerState extends State<PlayerController> {
             icon: Icons.video_collection_rounded,
             onPressed: () => showEpisodes.value = !showEpisodes.value,
           ),
-          const SizedBox(width: 24),
+          const SizedBox(width: 8),
         ],
         _buildControlButton(
           icon: Icons.slow_motion_video_rounded,
           onPressed: () => _playBackSpeedDialog(),
         ),
-        const SizedBox(width: 24),
+        const SizedBox(width: 8),
         Obx(() {
           return _buildControlButton(
             icon: isControlsLocked.value
@@ -612,6 +658,7 @@ class _PlayerControllerState extends State<PlayerController> {
           icon: Icons.video_settings_rounded,
           onPressed: () {
             controller.pause();
+            widget.player.pauseAutoHide();
             showCustomBottomDialog(
               context,
               CustomBottomDialog(
@@ -632,20 +679,20 @@ class _PlayerControllerState extends State<PlayerController> {
                   ),
                 ],
               ),
-            );
+            ).whenComplete(widget.player.resumeAutoHide);
           },
         ),
-        const SizedBox(width: 24),
+        const SizedBox(width: 8),
         _buildControlButton(
           icon: Icons.source_rounded,
           onPressed: () => _sourceDialog(),
         ),
-        const SizedBox(width: 24),
+        const SizedBox(width: 8),
         _buildControlButton(
           icon: Icons.subtitles_rounded,
           onPressed: () => _subtitleDialog(),
         ),
-        const SizedBox(width: 24),
+        const SizedBox(width: 8),
         _buildControlButton(
           icon: Icons.audiotrack_rounded,
           onPressed: () => _audioDialog(),
@@ -658,7 +705,7 @@ class _PlayerControllerState extends State<PlayerController> {
             return Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SizedBox(width: 24),
+                const SizedBox(width: 8),
                 _buildControlButton(
                   icon: Icons.folder_copy_rounded,
                   onPressed: _torrentFileDialog,
@@ -678,7 +725,7 @@ class _PlayerControllerState extends State<PlayerController> {
           onPressed: () => switchAspectRatio(),
         ),
         if (!Platform.isAndroid && !Platform.isIOS) ...[
-          const SizedBox(width: 24),
+          const SizedBox(width: 8),
           Obx(
             () => _buildControlButton(
               icon: isFullScreen.value
@@ -696,7 +743,13 @@ class _PlayerControllerState extends State<PlayerController> {
     final episodeList = media.isSimklMovie
         ? const <DEpisode>[]
         : (media.anime?.episodes?.values.toList() ?? const <DEpisode>[]);
-    final index = episodeList.indexOf(currentEpisode);
+    var index = episodeList.indexOf(currentEpisode);
+    if (index == -1 && episodeList.isNotEmpty) {
+      final targetKey = media.episodeProgressKey(currentEpisode);
+      index = episodeList.indexWhere(
+        (e) => media.episodeProgressKey(e) == targetKey,
+      );
+    }
 
     final bool hasNextEpisode = index >= 0 && index + 1 < episodeList.length;
     final bool hasPreviousEpisode = index > 0;
@@ -723,8 +776,8 @@ class _PlayerControllerState extends State<PlayerController> {
                     );
                   },
                 )
-              : const SizedBox(width: 42),
-          const SizedBox(width: 36),
+              : const SizedBox(width: 58),
+          const SizedBox(width: 20),
           Obx(
             () => controller.isBuffering.value
                 ? const CircularProgressIndicator(color: Colors.white)
@@ -736,7 +789,7 @@ class _PlayerControllerState extends State<PlayerController> {
                     onPressed: controller.playOrPause,
                   ),
           ),
-          const SizedBox(width: 36),
+          const SizedBox(width: 20),
           hasNextEpisode
               ? _buildControlButton(
                   icon: Icons.skip_next_rounded,
@@ -755,7 +808,7 @@ class _PlayerControllerState extends State<PlayerController> {
                     );
                   },
                 )
-              : const SizedBox(width: 42),
+              : const SizedBox(width: 58),
         ],
       ),
     );
@@ -771,7 +824,7 @@ class _PlayerControllerState extends State<PlayerController> {
     if (shouldLock) {
       return Obx(
         () => isControlsLocked.value
-            ? const SizedBox(height: 24)
+            ? const SizedBox(height: 40)
             : _buildButton(icon, onPressed, size, color),
       );
     } else {
@@ -786,15 +839,22 @@ class _PlayerControllerState extends State<PlayerController> {
     Color color,
   ) {
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
-      onTap: onPressed,
-      child: Icon(icon, color: color, size: size),
+      borderRadius: BorderRadius.circular(20),
+      onTap: () {
+        widget.player.restartHideControlsTimer();
+        onPressed();
+      },
+      child: Padding(
+        padding: const EdgeInsets.all(8.0),
+        child: Icon(icon, color: color, size: size),
+      ),
     );
   }
 
   void _playBackSpeedDialog() {
     var cursed = loadData(PrefName.cursedSpeed);
     var selectedItemIndex = speedMap(cursed).indexOf(settings.speed);
+    widget.player.pauseAutoHide();
     AlertDialogBuilder(context)
       ..setTitle("Speed")
       ..singleChoiceItems(speedMap(cursed), selectedItemIndex, (index) {
@@ -806,17 +866,20 @@ class _PlayerControllerState extends State<PlayerController> {
           double.parse(speedMap(cursed)[index].replaceFirst("x", "")),
         );
       })
-      ..show();
+      ..show().whenComplete(widget.player.resumeAutoHide);
   }
 
   void _subtitleDialog() {
     controller.pause();
+    widget.player.pauseAutoHide();
+    _mergeControllerTracks();
 
     final noSubtitles = currentQuality.subtitles?.isEmpty ?? true;
 
     final subtitlesDialog = CustomBottomDialog(
       title: "Subtitles",
       viewList: [_buildSubtitleList(noSubtitles)],
+      negativeText: "Add Subtitle",
       negativeCallback: () async {
         final pickedFiles = await FilePicker.pickFiles(
           type: FileType.custom,
@@ -842,11 +905,14 @@ class _PlayerControllerState extends State<PlayerController> {
       },
     );
 
-    showCustomBottomDialog(context, subtitlesDialog);
+    showCustomBottomDialog(context, subtitlesDialog)
+        .whenComplete(widget.player.resumeAutoHide);
   }
 
   void _audioDialog() {
     controller.pause();
+    widget.player.pauseAutoHide();
+    _mergeControllerTracks();
     var audioDialog = CustomBottomDialog(
       title: "Audio",
       viewList: [_buildAudioList(currentQuality.audios?.isEmpty ?? true)],
@@ -873,62 +939,125 @@ class _PlayerControllerState extends State<PlayerController> {
       },
     );
 
-    showCustomBottomDialog(context, audioDialog);
+    showCustomBottomDialog(context, audioDialog)
+        .whenComplete(widget.player.resumeAutoHide);
   }
 
-  Widget _buildSubtitleList(bool sub) {
-    if (sub) {
+  Widget _buildSubtitleList(bool noSubs) {
+    if (noSubs) {
       return const Center(
         heightFactor: 4,
         child: Text("No subtitles available"),
       );
-    } else {
-      return Column(
-        children: currentQuality.subtitles!.map((sub) {
+    }
+    final sorted = BaseVideoPlayer.sortSubtitlesForDisplay(
+      currentQuality.subtitles ?? const <v.Track>[],
+    );
+    final listHeight = (MediaQuery.of(context).size.height * 0.52).clamp(
+      180.0,
+      420.0,
+    );
+    return SizedBox(
+      height: listHeight,
+      child: ListView.builder(
+        itemCount: sorted.length + 1,
+        itemBuilder: (context, idx) {
+          if (idx == 0) {
+            final isOff = controller.currentSubtitleUri.value == null ||
+                controller.currentSubtitleUri.value!.isEmpty;
+            return Card(
+              margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              elevation: 2,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  controller.resetSubtitle().then((_) => controller.play());
+                  Get.back();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Off (Disable Subtitles)',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: isOff
+                              ? Theme.of(context).colorScheme.primary
+                              : Theme.of(context).colorScheme.onSurface,
+                        ),
+                      ),
+                      if (isOff)
+                        Icon(
+                          Icons.check_rounded,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+
+          final sub = sorted[idx - 1];
+          final active = controller.currentSubtitleUri.value == sub.file;
           return Card(
-            margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+            margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
-            elevation: 4,
-            child: SizedBox(
-              width: double.infinity,
-              child: InkWell(
-                onTap: () {
-                  if (controller.currentSubtitleUri.value == sub.file) {
-                    controller.resetSubtitle().then((_) => controller.play());
-                    Get.back();
-                  } else {
-                    controller
-                        .setSubtitle(
-                          sub.file ?? "",
-                          sub.label ?? "",
-                          sub.file?.toNullInt() == null,
-                        )
-                        .then((_) => controller.play());
-                    Get.back();
-                  }
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    sub.label ?? "",
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: controller.currentSubtitleUri.value == sub.file
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.onSurface,
+            elevation: active ? 4 : 2,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () {
+                if (active) {
+                  controller.resetSubtitle().then((_) => controller.play());
+                  Get.back();
+                } else {
+                  controller
+                      .setSubtitle(
+                        sub.file ?? "",
+                        sub.label ?? "",
+                        sub.file?.toNullInt() == null,
+                      )
+                      .then((_) => controller.play());
+                  Get.back();
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        sub.label ?? "",
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: active
+                              ? Theme.of(context).colorScheme.primary
+                              : Theme.of(context).colorScheme.onSurface,
+                        ),
+                      ),
                     ),
-                  ),
+                    if (active)
+                      Icon(
+                        Icons.check_rounded,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                  ],
                 ),
               ),
             ),
           );
-        }).toList(),
-      );
-    }
+        },
+      ),
+    );
   }
 
   Widget _buildAudioList(bool audio) {
@@ -1156,13 +1285,16 @@ class _PlayerControllerState extends State<PlayerController> {
         ),
       ],
     );
-    showCustomBottomDialog(context, episodeDialog);
+    widget.player.pauseAutoHide();
+    showCustomBottomDialog(context, episodeDialog)
+        .whenComplete(widget.player.resumeAutoHide);
   }
 
   void _torrentFileDialog() {
     final addon = _torrentAddon;
     if (addon == null || addon.activeTorrentFiles.isEmpty) return;
     controller.pause();
+    widget.player.pauseAutoHide();
     final files = addon.activeTorrentFiles.toList();
     final activeId = addon.activeFileId.value;
 
@@ -1231,11 +1363,13 @@ class _PlayerControllerState extends State<PlayerController> {
         ),
       ],
     );
-    showCustomBottomDialog(context, torrentDialog);
+    showCustomBottomDialog(context, torrentDialog)
+        .whenComplete(widget.player.resumeAutoHide);
   }
 
   void _chapterDialog() {
     controller.pause();
+    widget.player.pauseAutoHide();
 
     final currentTime = controller.currentTime.value.inSeconds;
 
@@ -1331,6 +1465,7 @@ class _PlayerControllerState extends State<PlayerController> {
       ],
     );
 
-    showCustomBottomDialog(context, chapterDialog);
+    showCustomBottomDialog(context, chapterDialog)
+        .whenComplete(widget.player.resumeAutoHide);
   }
 }

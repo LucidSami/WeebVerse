@@ -228,6 +228,8 @@ class ExoVideoPlayer extends BaseVideoPlayer {
     _lastVideo = video;
     _lastEpisodeNumber = episodeNumber;
     _fallbackTriggered = false;
+    currentSubtitleUri.value = null;
+    currentSubtitleLanguage.value = null;
     isBuffering.value = true;
     isCompleted.value = false;
     clearSubtitles();
@@ -239,13 +241,18 @@ class ExoVideoPlayer extends BaseVideoPlayer {
     final channel = await _ensureChannel();
     if (channel == null || _disposed) return;
 
-    final sidecarSubs = (video.subtitles ?? const <v.Track>[])
-        .where((s) => s.file != null && s.file!.trim().isNotEmpty && int.tryParse(s.file!.trim()) == null)
-        .map((s) => {
-              'uri': s.file!.trim(),
-              'label': s.label ?? 'Subtitle',
-            })
-        .toList();
+    final showSub = (settings as PlayerSettings).showSubtitle;
+    final preferredSub = showSub
+        ? BaseVideoPlayer.selectPreferredExternalSubtitle(video.subtitles)
+        : null;
+    final sidecarSubs = preferredSub != null
+        ? [
+            {
+              'uri': preferredSub.file!.trim(),
+              'label': preferredSub.label ?? 'Subtitle',
+            },
+          ]
+        : const <Map<String, String>>[];
 
     final externalAudios = (video.audios ?? const <v.Track>[])
         .where((a) => a.file != null && a.file!.trim().isNotEmpty && int.tryParse(a.file!.trim()) == null)
@@ -270,6 +277,11 @@ class ExoVideoPlayer extends BaseVideoPlayer {
       mimeType = 'application/dash+xml';
     }
 
+    if (preferredSub != null) {
+      currentSubtitleUri.value = preferredSub.file!.trim();
+      currentSubtitleLanguage.value = preferredSub.label ?? 'Subtitle';
+    }
+
     await channel.invokeMethod('open', {
       'url': resolvedUrl,
       'mimeType': ?mimeType,
@@ -280,6 +292,9 @@ class ExoVideoPlayer extends BaseVideoPlayer {
       'subtitles': sidecarSubs,
       'audios': externalAudios,
     });
+    if (!showSub) {
+      await resetSubtitle();
+    }
   }
 
   @override

@@ -31,6 +31,7 @@ import 'PlayerController.dart';
 import 'SubtitleTextFormatter.dart';
 import 'Widgets/Indicator.dart';
 import '../../../Api/Simkl/Simkl.dart';
+import '../../../Api/Simkl/SimklSyncManager.dart';
 import '../../../Services/MediaService.dart';
 import '../../../Services/TrackSyncManager.dart';
 
@@ -40,6 +41,8 @@ class MediaPlayer extends StatefulWidget {
   final List<v.Video> videos;
   final DEpisode currentEpisode;
   final Source source;
+  @visibleForTesting
+  final BaseVideoPlayer? testPlayerController;
   const MediaPlayer({
     super.key,
     required this.media,
@@ -47,6 +50,7 @@ class MediaPlayer extends StatefulWidget {
     required this.videos,
     required this.currentEpisode,
     required this.source,
+    this.testPlayerController,
   });
 
   @override
@@ -63,6 +67,7 @@ class MediaPlayerState extends State<MediaPlayer>
   late AnimationController _forwardAnimationController;
   late MediaSessionManager mediaSession;
   var showControls = true.obs;
+  final controlsFullyHidden = false.obs;
   final isControlsLocked = false.obs;
   var viewType = 0.obs;
   var reverse = false.obs;
@@ -91,27 +96,119 @@ class MediaPlayerState extends State<MediaPlayer>
       duration: const Duration(milliseconds: 1000),
       vsync: this,
     );
-    WakelockPlus.enable();
+    try {
+      WakelockPlus.enable();
+    } catch (_) {}
     if (isMobile) {
       _setLandscapeMode(true);
       _handleVolumeAndBrightness();
     }
   }
 
-  Timer? _hideCursorTimer;
+  static const Duration controlsAutoHideDuration = Duration(seconds: 3);
+
+  Timer? _hideControlsTimer;
+  DateTime _lastMouseMoveAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _activeOverlaysCount = 0;
+  bool _isScrubbing = false;
+  Worker? _playingAutoHideWorker;
+
+  void showControlsTemporarily() {
+    controlsFullyHidden.value = false;
+    if (!showControls.value) {
+      showControls.value = true;
+    }
+    restartHideControlsTimer();
+  }
+
+  void hideControlsImmediately() {
+    _hideControlsTimer?.cancel();
+    _hideControlsTimer = null;
+    if (showControls.value) {
+      showControls.value = false;
+    }
+  }
+
+  void toggleControls() {
+    if (showControls.value) {
+      hideControlsImmediately();
+    } else {
+      showControlsTemporarily();
+    }
+  }
+
+  void restartHideControlsTimer() {
+    _hideControlsTimer?.cancel();
+    _hideControlsTimer = null;
+    if (!mounted ||
+        !showControls.value ||
+        _activeOverlaysCount > 0 ||
+        _isScrubbing ||
+        !videoPlayerController.isPlaying.value) {
+      return;
+    }
+    _hideControlsTimer = Timer(controlsAutoHideDuration, () {
+      if (!mounted ||
+          _activeOverlaysCount > 0 ||
+          _isScrubbing ||
+          !videoPlayerController.isPlaying.value) {
+        return;
+      }
+      showControls.value = false;
+    });
+  }
+
+  void pauseAutoHide() {
+    _activeOverlaysCount++;
+    _hideControlsTimer?.cancel();
+    _hideControlsTimer = null;
+  }
+
+  void resumeAutoHide() {
+    _activeOverlaysCount = max(0, _activeOverlaysCount - 1);
+    restartHideControlsTimer();
+  }
+
+  void setScrubbing(bool scrubbing) {
+    _isScrubbing = scrubbing;
+    if (scrubbing) {
+      _hideControlsTimer?.cancel();
+      _hideControlsTimer = null;
+    } else {
+      restartHideControlsTimer();
+    }
+  }
 
   void _onMouseMoved() {
-    if (!showControls.value) showControls.value = true;
-    _hideCursorTimer?.cancel();
-    _hideCursorTimer = Timer(const Duration(seconds: 2), () {
-      showControls.value = false;
+    final now = DateTime.now();
+    if (showControls.value &&
+        now.difference(_lastMouseMoveAt) < const Duration(milliseconds: 150)) {
+      return;
+    }
+    _lastMouseMoveAt = now;
+    showControlsTemporarily();
+  }
+
+  void _attachPlayingAutoHideWorker() {
+    _playingAutoHideWorker?.dispose();
+    _playingAutoHideWorker = ever<bool>(videoPlayerController.isPlaying, (playing) {
+      if (!mounted) return;
+      if (playing && showControls.value) {
+        restartHideControlsTimer();
+      } else if (!playing) {
+        _hideControlsTimer?.cancel();
+        _hideControlsTimer = null;
+      }
     });
   }
 
   void _initializePlayer() {
     currentQuality = widget.videos[widget.index];
+    final overrideController = widget.testPlayerController;
     final useExo = Platform.isAndroid && loadData(PrefName.useExoPlayer);
-    if (useExo) {
+    if (overrideController != null) {
+      videoPlayerController = overrideController;
+    } else if (useExo) {
       videoPlayerController = ExoVideoPlayer(
         resizeMode,
         settings,
@@ -154,7 +251,8 @@ class MediaPlayerState extends State<MediaPlayer>
       }
     })();
 
-    _onMouseMoved();
+    _attachPlayingAutoHideWorker();
+    showControlsTemporarily();
   }
 
   Future<void> _switchToMediaKitFallback(
@@ -174,6 +272,7 @@ class MediaPlayerState extends State<MediaPlayer>
       );
       Future.microtask(mediaSession.initialize);
     });
+    _attachPlayingAutoHideWorker();
     oldController.dispose();
     try {
       await fallback.open(
@@ -252,7 +351,10 @@ class MediaPlayerState extends State<MediaPlayer>
         (widget.source.methods as AniyomiSourceMethods).stopHttpServer(),
       );
     }
-    _hideCursorTimer?.cancel();
+    _hideControlsTimer?.cancel();
+    _hideControlsTimer = null;
+    _playingAutoHideWorker?.dispose();
+    _playingAutoHideWorker = null;
     _backwardAnimationController.dispose();
     _forwardAnimationController.dispose();
     focusNode.dispose();
@@ -260,7 +362,11 @@ class MediaPlayerState extends State<MediaPlayer>
       ScreenBrightness.instance.resetApplicationScreenBrightness();
       _setLandscapeMode(false);
     }
-    if (!keepOrientation) WakelockPlus.disable();
+    if (!keepOrientation) {
+      try {
+        WakelockPlus.disable();
+      } catch (_) {}
+    }
 
     updateProgress();
     super.dispose();
@@ -293,15 +399,29 @@ class MediaPlayerState extends State<MediaPlayer>
     if (!episodeEnd && !force) return;
 
     if (widget.media.simkl) {
-      _progressUpdated = true;
       final saveProgress =
           loadCustomData<bool>("${widget.media.id}-simkl-saveProgress") ??
           loadCustomData<bool>("${widget.media.id}-saveProgress") ??
           true;
-      if (saveProgress && Simkl.token.value.isNotEmpty) {
-        final key = widget.media.episodeProgressKey(widget.currentEpisode);
-        unawaited(Simkl.mutations?.setProgress(widget.media, key));
+      if (!saveProgress || Simkl.token.value.isEmpty) {
+        _progressUpdated = true;
+        return;
       }
+      _progressSyncInFlight = true;
+      SimklSyncManager.instance
+          .syncProgress(
+            media: widget.media,
+            episode: widget.currentEpisode,
+          )
+          .then((ok) {
+            if (ok) {
+              _progressUpdated = true;
+            }
+          })
+          .catchError((_) {})
+          .whenComplete(() {
+            _progressSyncInFlight = false;
+          });
       return;
     }
     _progressSyncInFlight = true;
@@ -464,8 +584,7 @@ class MediaPlayerState extends State<MediaPlayer>
           onKeyEvent: _handleKeyPress,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => showControls.value = !showControls.value,
-            onPanUpdate: (_) => _onMouseMoved(),
+            onTap: toggleControls,
             onDoubleTapDown: (t) => _handleDoubleTap(t),
             onLongPressStart: _handleLongPressStart,
             onLongPressEnd: _handleLongPressEnd,
@@ -489,11 +608,22 @@ class MediaPlayerState extends State<MediaPlayer>
             child: Obx(
               () => AnimatedOpacity(
                 opacity: showControls.value ? 0.5 : 0.0,
-                duration: const Duration(milliseconds: 300),
+                duration: const Duration(milliseconds: 250),
                 child: Container(color: Colors.black),
               ),
             ),
           ),
+        ),
+        IgnorePointer(
+          ignoring: true,
+          child: Obx(() {
+            if (!videoPlayerController.isBuffering.value || showControls.value) {
+              return const SizedBox.shrink();
+            }
+            return const Center(
+              child: CircularProgressIndicator(color: Colors.white),
+            );
+          }),
         ),
         _buildVideoOverlay(),
         _buildBackwardRippleEffect(),
@@ -642,13 +772,25 @@ class MediaPlayerState extends State<MediaPlayer>
   Widget _buildVideoOverlay() {
     return Positioned.fill(
       child: Obx(() {
-        return TickerMode(
-          enabled: showControls.value,
-          child: AnimatedOpacity(
-            opacity: showControls.value ? 1 : 0.0,
-            duration: const Duration(milliseconds: 300),
-            child: IgnorePointer(
-              ignoring: !showControls.value,
+        final visible = showControls.value;
+        return AnimatedOpacity(
+          opacity: visible ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+          onEnd: () {
+            if (mounted && !showControls.value) {
+              controlsFullyHidden.value = true;
+            }
+          },
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) {
+                if (showControls.value) {
+                  restartHideControlsTimer();
+                }
+              },
               child: PlayerController(player: this),
             ),
           ),

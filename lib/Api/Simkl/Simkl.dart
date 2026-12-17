@@ -8,6 +8,7 @@ import '../../Widgets/CustomBottomDialog.dart';
 import 'Login.dart' as simkl_login;
 import 'SimklMutations.dart';
 import 'SimklQueries.dart';
+import 'SimklSyncManager.dart';
 
 var Simkl = Get.put(SimklController());
 
@@ -101,5 +102,6 @@ class SimklController extends BaseServiceData {
     saveData(PrefName.simklMoviesWatched, 0);
     saveData(PrefName.simklEpisodesWatched, 0);
     ApiCacheManager.instance.invalidatePrefix('simkl_');
+    SimklSyncManager.instance.clear();
   }
 }

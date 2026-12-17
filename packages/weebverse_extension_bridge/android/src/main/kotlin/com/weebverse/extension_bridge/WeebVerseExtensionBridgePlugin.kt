@@ -1408,16 +1408,12 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
     }
 
     private fun logToFlutter(level: String, tag: String, message: String) {
+        if (!flutterReady) return
+        val logMap = mapOf("level" to level, "tag" to tag, "message" to message)
         scope.launch(Dispatchers.Main) {
-            val logMap = mapOf("level" to level, "tag" to tag, "message" to message)
-            if (flutterReady) {
-                try {
-                    loggingChannel.invokeMethod("log", logMap)
-                } catch (e: Exception) {}
-            } else {
-                logQueue.add(logMap)
-                if (logQueue.size > 2000) logQueue.removeAt(0)
-            }
+            try {
+                loggingChannel.invokeMethod("log", logMap)
+            } catch (e: Exception) {}
         }
     }
 

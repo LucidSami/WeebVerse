@@ -141,6 +141,66 @@ class MediaViewHolder extends StatelessWidget {
   }
 
   Widget _buildProgressInfo(ColorScheme theme) {
+    if (mediaInfo.simkl) {
+      if (mediaInfo.isSimklMovie) {
+        final watched = mediaInfo.userStatus == 'COMPLETED' ||
+            (mediaInfo.userProgress ?? 0) >= 1;
+        return Text(
+          watched
+              ? 'Watched'
+              : (mediaInfo.runtimeMinutes != null &&
+                      mediaInfo.runtimeMinutes! > 0)
+                  ? '${mediaInfo.runtimeMinutes}m'
+                  : 'Movie',
+          style: TextStyle(
+            fontFamily: 'Poppins',
+            color: watched ? theme.secondary : Colors.grey,
+            fontSize: 13,
+            fontWeight: watched ? FontWeight.w600 : FontWeight.normal,
+          ),
+        );
+      }
+
+      final hasProgress =
+          (mediaInfo.userProgress != null && mediaInfo.userProgress! > 0) ||
+          mediaInfo.cameFromContinue == true;
+      final totalEps = mediaInfo.anime?.totalEpisodes;
+      final totalLabel = (totalEps != null && totalEps > 0) ? '$totalEps' : '~';
+      return RichText(
+        text: TextSpan(
+          children: [
+            if (hasProgress) ...[
+              TextSpan(
+                text: 'S${mediaInfo.userSeason ?? 1} E${mediaInfo.userProgress ?? 0}',
+                style: TextStyle(
+                  fontFamily: 'Poppins',
+                  color: theme.secondary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const TextSpan(
+                text: ' | ',
+                style: TextStyle(
+                  fontFamily: 'Poppins',
+                  color: Colors.grey,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+            TextSpan(
+              text: totalLabel,
+              style: const TextStyle(
+                fontFamily: 'Poppins',
+                color: Colors.grey,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final bool showUserProgress =
         (mediaInfo.userProgress != null && mediaInfo.userProgress! > 0) ||
         mediaInfo.cameFromContinue == true;

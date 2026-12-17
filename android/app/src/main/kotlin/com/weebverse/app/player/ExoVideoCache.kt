@@ -95,6 +95,34 @@ object ExoVideoCache {
         }
     }
 
+    fun warmUpAsync(context: Context) {
+        val appContext = context.applicationContext
+        clearExecutor.execute {
+            try {
+                getInstance(appContext)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun removeUrlAsync(context: Context, url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        val baseUrl = trimmed.substringBefore('?')
+        val appContext = context.applicationContext
+        clearExecutor.execute {
+            val cache = instance ?: return@execute
+            try {
+                for (key in cache.keys.toList()) {
+                    if (key == trimmed || key.startsWith(baseUrl)) {
+                        try {
+                            cache.removeResource(key)
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
     private fun computeDirSize(file: File): Long {
         if (!file.exists()) return 0L
         if (file.isFile) return file.length()

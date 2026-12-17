@@ -28,10 +28,10 @@ class SimklHomeScreen extends BaseHomeScreen {
   var trendingSeries = Rx<List<Media>?>(null);
 
   @override
-  String get firstInfoString => 'Movies Watched';
+  String get firstInfoString => 'Episodes Watched';
 
   @override
-  String get secondInfoString => 'Episodes Watched';
+  String get secondInfoString => 'Movies Watched';
 
   @override
   String get firstListTitle => 'Movie List';

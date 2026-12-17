@@ -196,12 +196,24 @@ class MediaSessionManager implements MediaSessionAdapter {
 
     try {
       final artwork = episode.thumbnail ?? media.cover ?? media.banner;
+      final epName = episode.name?.trim() ?? '';
+      final String sessionTitle;
+      if (media.isSimklMovie) {
+        sessionTitle = media.mainName();
+      } else if (media.isSimklShow &&
+          (episode.season?.trim().isNotEmpty ?? false)) {
+        sessionTitle = epName.isNotEmpty
+            ? 'S${episode.season} E${episode.episodeNumber}: $epName'
+            : 'S${episode.season} E${episode.episodeNumber}';
+      } else {
+        sessionTitle = epName.isNotEmpty
+            ? 'Ep ${episode.episodeNumber}: $epName'
+            : 'Ep ${episode.episodeNumber}';
+      }
 
       await FlutterMediaSessionPlatform.instance.updateMetadata(
         MediaMetadata(
-          title: episode.name?.isNotEmpty == true
-              ? "Ep ${episode.episodeNumber}: ${episode.name}"
-              : "Ep ${episode.episodeNumber}",
+          title: sessionTitle,
           artist: media.mainName(),
           album: media.mainName(),
           artworkUri: artwork,

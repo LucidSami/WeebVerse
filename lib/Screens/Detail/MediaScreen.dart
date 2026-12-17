@@ -16,6 +16,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../Api/Anilist/Anilist.dart';
+import '../../Api/Simkl/SimklSyncManager.dart';
 import '../../DataClass/Media.dart';
 import '../../Functions/Function.dart';
 import '../../Preferences/PrefManager.dart';
@@ -90,7 +91,15 @@ class MediaInfoPageState extends State<MediaInfoPage> {
     final live = Refresh.getOrPut(refreshID, false);
     reload = ever(live, (bool shouldRefresh) async {
       if (shouldRefresh) {
-        setState(() {});
+        if (mediaData.simkl) {
+          SimklSyncManager.instance.applyToMedia(mediaData);
+          if (_viewModel.cacheMediaData != null) {
+            SimklSyncManager.instance.applyToMedia(_viewModel.cacheMediaData!);
+          }
+        }
+        if (mounted) {
+          setState(() {});
+        }
         live.value = false;
       }
     });
@@ -132,7 +141,9 @@ class MediaInfoPageState extends State<MediaInfoPage> {
 
   Future<void> loadMediaData() async {
     final enriched = await _viewModel.getMediaDetails(widget.mediaData, context);
-    if (!widget.mediaData.simkl) {
+    if (widget.mediaData.simkl) {
+      SimklSyncManager.instance.applyToMedia(enriched);
+    } else {
       final isAnime = widget.mediaData.anime != null;
       final recent = TrackSyncManager.instance.getRecentProgress(enriched.id, isAnime: isAnime) ??
           (enriched.idMAL != null

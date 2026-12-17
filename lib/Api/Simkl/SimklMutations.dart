@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -11,6 +12,10 @@ import 'Simkl.dart';
 import 'SimklStrings.dart';
 
 class SimklMutations implements Mutations {
+  final http.Client? _httpClient;
+
+  SimklMutations({http.Client? client}) : _httpClient = client;
+
   Map<String, String> get _headers => {
         'Content-Type': 'application/json',
         'simkl-api-key': SimklStrings.clientId,
@@ -27,30 +32,54 @@ class SimklMutations implements Mutations {
 
   Future<bool> _post(String path, Map<String, dynamic> payload) async {
     if (Simkl.token.value.isEmpty) return false;
-    try {
-      final res = await http
-          .post(
-            Uri.parse('${SimklStrings.apiBase}$path'),
-            headers: _headers,
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        return true;
+    final uri = Uri.parse('${SimklStrings.apiBase}$path');
+    final body = jsonEncode(payload);
+    const maxAttempts = 3;
+
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        final future = _httpClient != null
+            ? _httpClient.post(uri, headers: _headers, body: body)
+            : http.post(uri, headers: _headers, body: body);
+        final res = await future.timeout(const Duration(seconds: 15));
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          return true;
+        }
+        debugPrint('Simkl POST $path failed (${res.statusCode}): ${res.body}');
+        if (attempt < maxAttempts - 1 &&
+            (res.statusCode == 429 || res.statusCode >= 500)) {
+          final retryAfterSec =
+              int.tryParse(res.headers['retry-after'] ?? '') ?? 0;
+          final waitMs = retryAfterSec > 0
+              ? retryAfterSec.clamp(1, 5) * 1000
+              : (attempt == 0 ? 500 : 1500);
+          await Future.delayed(Duration(milliseconds: waitMs));
+          continue;
+        }
+        return false;
+      } catch (e) {
+        debugPrint('Simkl POST $path error (attempt ${attempt + 1}): $e');
+        if (attempt < maxAttempts - 1) {
+          await Future.delayed(
+            Duration(milliseconds: attempt == 0 ? 500 : 1500),
+          );
+          continue;
+        }
       }
-      debugPrint('Simkl POST $path failed (${res.statusCode}): ${res.body}');
-    } catch (e) {
-      debugPrint('Simkl POST $path error: $e');
     }
     return false;
   }
 
-  void _invalidateAndRefresh({bool refresh = true}) {
+  void _invalidateAndRefresh({bool refresh = true, int? mediaId}) {
     ApiCacheManager.instance.invalidatePrefix('simkl_home_page');
     ApiCacheManager.instance.invalidatePrefix('simkl_list_');
     ApiCacheManager.instance.invalidatePrefix('simkl_detail_');
+    ApiCacheManager.instance.invalidatePrefix('simkl_user_medialist_');
     if (refresh) {
       Refresh.refreshService(RefreshId.Simkl);
+      if (mediaId != null) {
+        Refresh.trigger(mediaId);
+      }
     }
   }
 
@@ -86,21 +115,49 @@ class SimklMutations implements Mutations {
       });
     }
 
+    var historyOk = true;
     if (media.isSimklShow &&
         (media.userProgress ?? 0) > 0 &&
         simklStatus != 'plantowatch') {
-      await markSeasonEpisodeWatched(
-        media,
-        media.userSeason ?? 1,
-        media.userProgress!,
-        triggerRefresh: false,
-      );
+      final safeSeason =
+          (media.userSeason != null && media.userSeason! > 0)
+              ? media.userSeason!
+              : 1;
+      final progress = media.userProgress!;
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      historyOk = await _post('/sync/history', {
+        'shows': [
+          {
+            'ids': _idsMap(media),
+            'seasons': [
+              {
+                'number': safeSeason,
+                'episodes': [
+                  for (int i = 1; i <= progress; i++)
+                    {
+                      'number': i,
+                      'watched_at': nowIso,
+                    },
+                ],
+              }
+            ],
+          }
+        ],
+      });
+      if (historyOk) {
+        final watched = List<String>.from(media.simklWatchedEpisodes ?? const []);
+        for (int i = 1; i <= progress; i++) {
+          final token = 'S${safeSeason}E$i';
+          if (!watched.contains(token)) watched.add(token);
+        }
+        media.simklWatchedEpisodes = watched;
+      }
     } else if (media.isSimklMovie && simklStatus == 'completed') {
-      await markMovieWatched(media, triggerRefresh: false);
+      historyOk = await markMovieWatched(media, triggerRefresh: false);
     }
 
-    if (statusOk || ratingOk) {
-      _invalidateAndRefresh(refresh: triggerRefresh);
+    if (statusOk || ratingOk || historyOk) {
+      _invalidateAndRefresh(refresh: triggerRefresh, mediaId: media.id);
     }
     return statusOk;
   }
@@ -123,7 +180,7 @@ class SimklMutations implements Mutations {
       media.userSeason = null;
       media.simklWatchedEpisodes = null;
       media.userScore = 0;
-      _invalidateAndRefresh(refresh: triggerRefresh);
+      _invalidateAndRefresh(refresh: triggerRefresh, mediaId: media.id);
     }
     return ok;
   }
@@ -144,7 +201,7 @@ class SimklMutations implements Mutations {
     if (ok) {
       media.userStatus = 'COMPLETED';
       media.userProgress = 1;
-      _invalidateAndRefresh(refresh: triggerRefresh);
+      _invalidateAndRefresh(refresh: triggerRefresh, mediaId: media.id);
     }
     return ok;
   }
@@ -158,6 +215,7 @@ class SimklMutations implements Mutations {
     if (Simkl.token.value.isEmpty) return false;
     final safeSeason = season > 0 ? season : 1;
     final safeEpisode = episode > 0 ? episode : 1;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final ok = await _post('/sync/history', {
       'shows': [
         {
@@ -166,7 +224,10 @@ class SimklMutations implements Mutations {
             {
               'number': safeSeason,
               'episodes': [
-                {'number': safeEpisode},
+                {
+                  'number': safeEpisode,
+                  'watched_at': nowIso,
+                },
               ],
             }
           ],
@@ -176,16 +237,21 @@ class SimklMutations implements Mutations {
     if (ok) {
       media.userSeason = safeSeason;
       media.userProgress = safeEpisode;
-      if (media.userStatus == null || media.userStatus == 'PLANNING') {
-        media.userStatus = 'CURRENT';
-      }
       final list = List<String>.from(media.simklWatchedEpisodes ?? const []);
       final token = 'S${safeSeason}E$safeEpisode';
       if (!list.contains(token)) {
         list.add(token);
       }
       media.simklWatchedEpisodes = list;
-      _invalidateAndRefresh(refresh: triggerRefresh);
+      final totalEps = media.anime?.totalEpisodes ?? 0;
+      if (media.status?.toUpperCase() == 'FINISHED' &&
+          totalEps > 0 &&
+          list.length >= totalEps) {
+        media.userStatus = 'COMPLETED';
+      } else if (media.userStatus == null || media.userStatus == 'PLANNING') {
+        media.userStatus = 'CURRENT';
+      }
+      _invalidateAndRefresh(refresh: triggerRefresh, mediaId: media.id);
     }
     return ok;
   }

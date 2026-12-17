@@ -119,10 +119,10 @@ class MediaKitPlayer extends BaseVideoPlayer {
         await _setNativeProperty("video-sync", "audio");
         await _setNativeProperty("initial-audio-sync", "yes");
         await _setNativeProperty("demuxer-thread", "yes");
-        await _setNativeProperty("demuxer-readahead-secs", "36000"); // Aggressive readahead to 100%
+        await _setNativeProperty("demuxer-readahead-secs", "300"); // Bounded 5-min readahead so multi-GB movies don't thrash disk
         await _setNativeProperty("cache", "yes");
         await _setNativeProperty("cache-on-disk", "yes");
-        await _setNativeProperty("cache-secs", "36000");
+        await _setNativeProperty("cache-secs", "300");
         await _setNativeProperty("cache-pause", "yes");
         await _setNativeProperty("cache-pause-initial", "yes");
         await _setNativeProperty("cache-pause-wait", "2");
@@ -247,7 +247,7 @@ class MediaKitPlayer extends BaseVideoPlayer {
     clearSubtitles();
     final url = await resolvePlaybackUrl(video, episodeNumber: episodeNumber);
 
-    await VideoCacheManager().clearCache();
+    await VideoCacheManager().clearMpvTempCache();
     await _configureNativePlayerCaching();
     await videoController.player.open(
       Media(url, start: duration, httpHeaders: video.headers),

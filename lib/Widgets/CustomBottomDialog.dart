@@ -204,8 +204,8 @@ class _CustomBottomDialogState extends State<CustomBottomDialog> {
   }
 }
 
-void showCustomBottomDialog(BuildContext context, Widget dialog) {
-  showModalBottomSheet(
+Future<T?> showCustomBottomDialog<T>(BuildContext context, Widget dialog) {
+  return showModalBottomSheet<T>(
     enableDrag: true,
     isScrollControlled: true,
     context: context,

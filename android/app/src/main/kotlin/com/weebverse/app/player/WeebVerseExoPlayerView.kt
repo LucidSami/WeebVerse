@@ -42,6 +42,7 @@ import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -81,7 +82,8 @@ class WeebVerseExoPlayerView(
     private var currentUrl: String? = null
     private var currentHeaders: Map<String, String> = emptyMap()
     private var currentMimeType: String? = null
-    private val externalSubtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
+    private var activeExternalSubtitle: MediaItem.SubtitleConfiguration? = null
+    private var pendingExternalSubtitleUri: String? = null
     private val externalAudios = mutableListOf<Pair<String, String>>() // uri -> label
 
     private val embeddedTextTracks = mutableMapOf<String, Pair<androidx.media3.common.TrackGroup, Int>>()
@@ -89,8 +91,10 @@ class WeebVerseExoPlayerView(
     private var lastEmittedBottomLines: List<String> = emptyList()
     private var lastEmittedTopLines: List<String> = emptyList()
 
-    // Background 100% episode prefetcher + connectivity recovery state
+    // Background bounded episode prefetcher + connectivity recovery state
     private var prefetchCancelled = AtomicBoolean(false)
+    private var prefetchAttemptedForCurrentMedia = false
+    private var prefetchEligibleForCurrentMedia = false
     @Volatile
     private var activeDownloader: Downloader? = null
     @Volatile
@@ -100,14 +104,19 @@ class WeebVerseExoPlayerView(
     private var prefetchedPercent: Float = 0f
     @Volatile
     private var hadNetworkError: Boolean = false
+    @Volatile
+    private var isPlayerBuffering: Boolean = false
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val progressRunnable = object : Runnable {
         override fun run() {
             if (isDisposed) return
-            emitProgress()
             val p = exoPlayer
+            if (p != null) {
+                maybeStartDeferredPrefetcher(p)
+            }
+            emitProgress()
             if (p != null && (p.isPlaying || p.playbackState == Player.STATE_BUFFERING)) {
                 mainHandler.postDelayed(this, 250L)
             }
@@ -145,6 +154,7 @@ class WeebVerseExoPlayerView(
     override fun dispose() {
         if (isDisposed) return
         isDisposed = true
+        isPlayerBuffering = false
         mainHandler.removeCallbacks(progressRunnable)
         stopEpisodePrefetcher()
         unregisterNetworkRecoveryCallback()
@@ -273,11 +283,14 @@ class WeebVerseExoPlayerView(
         val previousUrl = currentUrl
         stopEpisodePrefetcher()
         if (previousUrl != null && previousUrl != url) {
-            // Delete previous episode cache immediately when switching episodes.
-            ExoVideoCache.clearCache(context)
+            // Evict previous URL asynchronously without stalling the Main Thread.
+            ExoVideoCache.removeUrlAsync(context, previousUrl)
         }
         prefetchedPercent = 0f
+        prefetchAttemptedForCurrentMedia = false
+        prefetchEligibleForCurrentMedia = false
         hadNetworkError = false
+        isPlayerBuffering = true
         lastEmittedBottomLines = emptyList()
         lastEmittedTopLines = emptyList()
 
@@ -285,14 +298,17 @@ class WeebVerseExoPlayerView(
         currentHeaders = headers
         currentMimeType = inferMimeType(url, mimeType)
 
-        externalSubtitles.clear()
+        activeExternalSubtitle = null
+        pendingExternalSubtitleUri = null
         if (subsRaw != null) {
             for (item in subsRaw) {
                 val map = item as? Map<*, *> ?: continue
                 val subUri = (map["uri"] ?: map["file"])?.toString()?.trim() ?: continue
                 if (subUri.isEmpty()) continue
                 val label = (map["label"] ?: map["title"])?.toString()?.trim() ?: "Subtitle"
-                externalSubtitles.add(buildSubtitleConfig(subUri, label))
+                activeExternalSubtitle = buildSubtitleConfig(subUri, label)
+                pendingExternalSubtitleUri = subUri
+                break
             }
         }
 
@@ -331,16 +347,18 @@ class WeebVerseExoPlayerView(
             })
         }
 
-        // Low-RAM heap footprint (64 MB) while SimpleCache handles full disk caching & long seek-back.
+        // Prioritize time thresholds with a compact 20s back-buffer so high-bitrate
+        // 1080p/4K streams never starve forward buffering against a filled back-buffer.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 15_000,   // minBufferMs
-                90_000,   // maxBufferMs (RAM buffer window; background prefetcher caches 100% to disk)
+                50_000,   // maxBufferMs
                 1_500,    // bufferForPlaybackMs
-                3_000,    // bufferForPlaybackAfterRebufferMs
+                2_500,    // bufferForPlaybackAfterRebufferMs
             )
-            .setTargetBufferBytes(67_108_864) // 64 MB RAM cap
-            .setBackBuffer(90_000, true)      // 90s RAM seek-back; earlier seeks read from SimpleCache disk
+            .setTargetBufferBytes(134_217_728) // 128 MB RAM cap
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(20_000, true)
             .build()
 
         val selector = DefaultTrackSelector(context).apply {
@@ -388,17 +406,13 @@ class WeebVerseExoPlayerView(
             mediaSourceFactory,
             url,
             currentMimeType,
-            externalSubtitles,
+            activeExternalSubtitle,
             externalAudios,
         )
         player.setMediaSource(mediaSource, startMs.coerceAtLeast(0L))
         player.playbackParameters = PlaybackParameters(speed.coerceIn(0.1f, 8.0f))
         player.prepare()
         player.playWhenReady = true
-
-        if (!isLocalhost) {
-            startEpisodePrefetcher(url, currentMimeType, effectiveHeaders)
-        }
 
         mainHandler.removeCallbacks(progressRunnable)
         emitProgress()
@@ -410,9 +424,11 @@ class WeebVerseExoPlayerView(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (isDisposed) return
                 val buffering = playbackState == Player.STATE_BUFFERING
+                isPlayerBuffering = buffering
                 val completed = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_READY) {
                     applyDetectedVideoFrameRate(player)
+                    maybeStartDeferredPrefetcher(player)
                 }
                 emitProgress()
                 emitState(
@@ -449,6 +465,27 @@ class WeebVerseExoPlayerView(
             override fun onTracksChanged(tracks: Tracks) {
                 if (isDisposed) return
                 applyDetectedVideoFrameRate(player)
+                val pendingUri = pendingExternalSubtitleUri
+                if (!pendingUri.isNullOrBlank()) {
+                    val matched = tracks.groups
+                        .asSequence()
+                        .filter { it.type == C.TRACK_TYPE_TEXT }
+                        .firstNotNullOfOrNull { group ->
+                            (0 until group.length).firstOrNull { idx ->
+                                group.getTrackFormat(idx).id == pendingUri
+                            }?.let { idx -> group.mediaTrackGroup to idx }
+                        }
+                    if (matched != null) {
+                        pendingExternalSubtitleUri = null
+                        trackSelector?.let { sel ->
+                            sel.parameters = sel.buildUponParameters()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                .addOverride(TrackSelectionOverride(matched.first, matched.second))
+                                .build()
+                        }
+                    }
+                }
                 emitTracks(tracks)
             }
 
@@ -527,14 +564,25 @@ class WeebVerseExoPlayerView(
         mediaSourceFactory: DefaultMediaSourceFactory,
         url: String,
         mimeType: String?,
-        subs: List<MediaItem.SubtitleConfiguration>,
+        activeSub: MediaItem.SubtitleConfiguration?,
         audios: List<Pair<String, String>>,
     ): MediaSource {
-        val mainItem = buildMediaItem(url, mimeType, subs)
+        // Attach main media without bundling hundreds of sidecar subtitles into
+        // DefaultMediaSourceFactory; only the active external subtitle is merged
+        // via a fast-failing SingleSampleMediaSource.
+        val mainItem = buildMediaItem(url, mimeType, emptyList())
         val mainSource = mediaSourceFactory.createMediaSource(mainItem)
-        if (audios.isEmpty()) return mainSource
+        if (activeSub == null && audios.isEmpty()) return mainSource
 
         val sources = mutableListOf<MediaSource>(mainSource)
+        if (activeSub != null) {
+            val subFactory = SingleSampleMediaSource.Factory(
+                buildSubtitleDataSourceFactory(activeSub.uri.toString()),
+            )
+                .setTreatLoadErrorsAsEndOfStream(true)
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1))
+            sources.add(subFactory.createMediaSource(activeSub, C.TIME_UNSET))
+        }
         for ((audioUri, _) in audios) {
             val audioMime = inferMimeType(audioUri, null)
             val audioItemBuilder = MediaItem.Builder()
@@ -546,6 +594,33 @@ class WeebVerseExoPlayerView(
             sources.add(mediaSourceFactory.createMediaSource(audioItemBuilder.build()))
         }
         return MergingMediaSource(true, true, *sources.toTypedArray())
+    }
+
+    private fun buildSubtitleDataSourceFactory(subUri: String): OkHttpDataSource.Factory {
+        val client = sharedHttpClient.newBuilder()
+            .connectTimeout(10L, TimeUnit.SECONDS)
+            .readTimeout(15L, TimeUnit.SECONDS)
+            .writeTimeout(10L, TimeUnit.SECONDS)
+            .build()
+        val videoHost = currentUrl?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+        val subHost = runCatching { Uri.parse(subUri).host }.getOrNull()
+        val sameHost = !videoHost.isNullOrBlank() &&
+            !subHost.isNullOrBlank() &&
+            videoHost.equals(subHost, ignoreCase = true)
+        val headers = if (sameHost) {
+            currentHeaders
+        } else {
+            val ua = currentHeaders.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                ?.value
+                ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            mapOf("User-Agent" to ua)
+        }
+        return OkHttpDataSource.Factory(client).apply {
+            if (headers.isNotEmpty()) {
+                setDefaultRequestProperties(headers)
+            }
+        }
     }
 
     private fun buildMediaItem(
@@ -615,6 +690,43 @@ class WeebVerseExoPlayerView(
         return buildCacheDataSourceFactory(headers)
     }
 
+    private fun isSingleVariantPlaylist(player: ExoPlayer): Boolean {
+        val videoGroups = player.currentTracks.groups
+            .filter { it.type == C.TRACK_TYPE_VIDEO }
+        if (videoGroups.isEmpty()) return true
+        return videoGroups.all { it.length <= 1 }
+    }
+
+    private fun maybeStartDeferredPrefetcher(player: ExoPlayer) {
+        if (prefetchAttemptedForCurrentMedia || isDisposed) return
+        val url = currentUrl ?: return
+        if (isLocalhostUrl(url)) return
+        if (player.playbackState != Player.STATE_READY || !player.isPlaying) return
+
+        val aheadMs = player.bufferedPosition - player.currentPosition
+        if (aheadMs < 10_000L) return
+
+        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: return
+        if (duration > MAX_PREFETCH_DURATION_MS) {
+            // Skip full-media background prefetcher for movies and long streams.
+            prefetchAttemptedForCurrentMedia = true
+            prefetchEligibleForCurrentMedia = false
+            return
+        }
+        if ((currentMimeType == MimeTypes.APPLICATION_M3U8 || currentMimeType == MimeTypes.APPLICATION_MPD) &&
+            !isSingleVariantPlaylist(player)
+        ) {
+            // Skip HlsDownloader/DashDownloader on multi-variant master playlists so all resolutions aren't downloaded.
+            prefetchAttemptedForCurrentMedia = true
+            prefetchEligibleForCurrentMedia = false
+            return
+        }
+
+        prefetchAttemptedForCurrentMedia = true
+        prefetchEligibleForCurrentMedia = true
+        startEpisodePrefetcher(url, currentMimeType, currentHeaders)
+    }
+
     private fun startEpisodePrefetcher(
         url: String,
         mimeType: String?,
@@ -631,7 +743,7 @@ class WeebVerseExoPlayerView(
 
             val cacheFactory = buildCacheDataSourceFactory(headers)
             var attempt = 0
-            while (!cancelled.get() && !isDisposed && attempt < 10) {
+            while (!cancelled.get() && !isDisposed && attempt < 4) {
                 try {
                     val isSegmentManifest =
                         mimeType == MimeTypes.APPLICATION_M3U8 || mimeType == MimeTypes.APPLICATION_MPD
@@ -644,7 +756,11 @@ class WeebVerseExoPlayerView(
                         }
                         activeDownloader = downloader
                         downloader.download { contentLength, bytesDownloaded, percentDownloaded ->
-                            if (cancelled.get() || isDisposed) {
+                            if (cancelled.get() || isDisposed ||
+                                bytesDownloaded >= MAX_PREFETCH_BYTES ||
+                                isPlayerBuffering
+                            ) {
+                                cancelled.set(true)
                                 downloader.cancel()
                                 return@download
                             }
@@ -658,15 +774,29 @@ class WeebVerseExoPlayerView(
                             prefetchedPercent = pct
                         }
                         activeDownloader = null
-                        prefetchedPercent = 100f
+                        if (!cancelled.get()) {
+                            prefetchedPercent = 100f
+                        }
                     } else {
                         val dataSpec = DataSpec.Builder().setUri(Uri.parse(url)).build()
                         val dataSource = cacheFactory.createDataSourceForDownloading()
-                        val writer = CacheWriter(
+                        var writer: CacheWriter? = null
+                        writer = CacheWriter(
                             dataSource,
                             dataSpec,
                             ByteArray(64 * 1024),
                         ) { requestLength, bytesCached, _ ->
+                            if (cancelled.get() || isDisposed ||
+                                bytesCached >= MAX_PREFETCH_BYTES ||
+                                (requestLength > MAX_PREFETCH_BYTES && requestLength != C.LENGTH_UNSET.toLong()) ||
+                                isPlayerBuffering
+                            ) {
+                                cancelled.set(true)
+                                try {
+                                    writer?.cancel()
+                                } catch (_: Throwable) {}
+                                return@CacheWriter
+                            }
                             if (requestLength > 0L) {
                                 prefetchedPercent =
                                     ((bytesCached * 100f) / requestLength).coerceIn(0f, 100f)
@@ -675,7 +805,9 @@ class WeebVerseExoPlayerView(
                         activeCacheWriter = writer
                         writer.cache()
                         activeCacheWriter = null
-                        prefetchedPercent = 100f
+                        if (!cancelled.get()) {
+                            prefetchedPercent = 100f
+                        }
                     }
                     break
                 } catch (_: InterruptedException) {
@@ -735,7 +867,8 @@ class WeebVerseExoPlayerView(
                             player.seekTo(pos)
                             player.playWhenReady = wasPlaying
                         }
-                        if (!isLocalhostUrl(url) &&
+                        if (prefetchEligibleForCurrentMedia &&
+                            !isLocalhostUrl(url) &&
                             prefetchedPercent < 99.9f &&
                             (prefetchThread == null || prefetchThread?.isAlive != true)
                         ) {
@@ -765,6 +898,7 @@ class WeebVerseExoPlayerView(
         val selector = trackSelector ?: return
 
         if (embeddedTextTracks.containsKey(uri)) {
+            pendingExternalSubtitleUri = null
             val (group, trackIndex) = embeddedTextTracks[uri]!!
             selector.parameters = selector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -777,8 +911,8 @@ class WeebVerseExoPlayerView(
         if (isUri && uri.isNotBlank()) {
             val cleanUri = uri.trim()
             val cleanLang = language.trim()
-            val alreadyAdded = externalSubtitles.any { it.uri.toString() == cleanUri }
-            if (!alreadyAdded && currentUrl != null) {
+            val alreadyActive = activeExternalSubtitle?.uri?.toString() == cleanUri
+            if (!alreadyActive && currentUrl != null) {
                 val isLocalhost = isLocalhostUrl(currentUrl!!)
                 val effectiveHeaders = if (isLocalhost) {
                     currentHeaders.filterKeys { !it.equals("Accept-Encoding", ignoreCase = true) }
@@ -786,19 +920,22 @@ class WeebVerseExoPlayerView(
                     currentHeaders
                 }
                 val factory = DefaultMediaSourceFactory(buildDataSourceFactory(isLocalhost, effectiveHeaders))
-                externalSubtitles.add(buildSubtitleConfig(cleanUri, cleanLang))
+                activeExternalSubtitle = buildSubtitleConfig(cleanUri, cleanLang)
+                pendingExternalSubtitleUri = cleanUri
                 val pos = player.currentPosition
-                val wasPlaying = player.isPlaying
+                val wasPlaying = player.playWhenReady
                 val source = buildCompositeMediaSource(
                     factory,
                     currentUrl!!,
                     currentMimeType,
-                    externalSubtitles,
+                    activeExternalSubtitle,
                     externalAudios,
                 )
                 player.setMediaSource(source, pos)
                 player.prepare()
                 player.playWhenReady = wasPlaying
+            } else {
+                pendingExternalSubtitleUri = null
             }
 
             // Prefer exact match in current TrackGroups (by id/uri/label) over truncated language string.
@@ -817,6 +954,7 @@ class WeebVerseExoPlayerView(
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             if (matchedGroup != null) {
+                pendingExternalSubtitleUri = null
                 builder.addOverride(TrackSelectionOverride(matchedGroup.first, matchedGroup.second))
             } else if (cleanLang.isNotBlank()) {
                 builder.setPreferredTextLanguage(cleanLang)
@@ -826,6 +964,7 @@ class WeebVerseExoPlayerView(
     }
 
     private fun disableSubtitles() {
+        pendingExternalSubtitleUri = null
         val selector = trackSelector ?: return
         selector.parameters = selector.buildUponParameters()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -865,12 +1004,12 @@ class WeebVerseExoPlayerView(
                 }
                 val factory = DefaultMediaSourceFactory(buildDataSourceFactory(isLocalhost, effectiveHeaders))
                 val pos = player.currentPosition
-                val wasPlaying = player.isPlaying
+                val wasPlaying = player.playWhenReady
                 val source = buildCompositeMediaSource(
                     factory,
                     currentUrl!!,
                     currentMimeType,
-                    externalSubtitles,
+                    activeExternalSubtitle,
                     externalAudios,
                 )
                 player.setMediaSource(source, pos)
@@ -994,12 +1133,16 @@ class WeebVerseExoPlayerView(
 
         var subCounter = 1
         var audioCounter = 1
+        val activeExtId = activeExternalSubtitle?.id
         tracks.groups.forEach { group ->
             val mediaTrackGroup = group.mediaTrackGroup
             for (i in 0 until group.length) {
                 val format = group.getTrackFormat(i)
                 when (group.type) {
                     C.TRACK_TYPE_TEXT -> {
+                        if (!activeExtId.isNullOrBlank() && format.id == activeExtId) {
+                            continue
+                        }
                         val id = (subCounter++).toString()
                         embeddedTextTracks[id] = mediaTrackGroup to i
                         subList.add(
@@ -1100,6 +1243,9 @@ class WeebVerseExoPlayerView(
     }
 
     companion object {
+        private const val MAX_PREFETCH_DURATION_MS = 2_700_000L // 45 min
+        private const val MAX_PREFETCH_BYTES = 512L * 1024L * 1024L // 512 MB
+
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .retryOnConnectionFailure(true)
