@@ -90,12 +90,17 @@ void snackString(
   Widget? child,
 }) {
   final context = c ?? Get.overlayContext ?? Get.context;
-  if (context == null || message == null || message.isEmpty) return;
+  if (context == null || !context.mounted || message == null || message.isEmpty) {
+    return;
+  }
 
   final theme = Theme.of(context);
 
-  _snackOverlay?.remove();
+  final previousOverlay = _snackOverlay;
   _snackOverlay = null;
+  if (previousOverlay != null && previousOverlay.mounted) {
+    previousOverlay.remove();
+  }
 
   _snackOverlay = OverlayEntry(
     builder: (_) => SafeArea(
@@ -141,7 +146,7 @@ void snackString(
                                   message,
                                   maxLines: 3,
                                   overflow: TextOverflow.ellipsis,
-                                  style: context.textTheme.bodyLarge?.copyWith(
+                                  style: theme.textTheme.bodyLarge?.copyWith(
                                     height: 1.25,
                                   ),
                                 ),
@@ -160,8 +165,11 @@ void snackString(
                                         .withOpacity(0.5),
                                   ),
                                   onPressed: () {
-                                    _snackOverlay?.remove();
+                                    final current = _snackOverlay;
                                     _snackOverlay = null;
+                                    if (current != null && current.mounted) {
+                                      current.remove();
+                                    }
                                     copyToClipboard(clipboard ?? message);
                                   },
                                 ),
@@ -176,8 +184,11 @@ void snackString(
                                         .withOpacity(0.5),
                                   ),
                                   onPressed: () {
-                                    _snackOverlay?.remove();
+                                    final current = _snackOverlay;
                                     _snackOverlay = null;
+                                    if (current != null && current.mounted) {
+                                      current.remove();
+                                    }
                                   },
                                 ),
                               ],
@@ -203,17 +214,31 @@ void snackString(
     ),
   );
 
+  final entry = _snackOverlay;
+  if (entry == null) return;
+
   final overlayState =
       Get.key.currentState?.overlay ??
-      Navigator.of(context, rootNavigator: true).overlay;
+      Overlay.maybeOf(context, rootOverlay: true) ??
+      Navigator.maybeOf(context, rootNavigator: true)?.overlay;
 
-  if (overlayState == null) return;
+  if (overlayState == null) {
+    _snackOverlay = null;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+    return;
+  }
 
-  overlayState.insert(_snackOverlay!);
+  overlayState.insert(entry);
 
   Future.delayed(const Duration(seconds: 4), () {
-    _snackOverlay?.remove();
-    _snackOverlay = null;
+    if (identical(_snackOverlay, entry)) {
+      _snackOverlay = null;
+      if (entry.mounted) {
+        entry.remove();
+      }
+    }
   });
 }
 

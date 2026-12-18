@@ -1530,7 +1530,12 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
 
         private fun shouldDelegateToParent(name: String?): Boolean {
             if (name == null) return false
-            return name.startsWith("androidx.") ||
+            val isKotlinStdlib = name.startsWith("kotlin.") &&
+                !name.startsWith("kotlin.reflect.jvm.") &&
+                !name.startsWith("kotlin.reflect.full.")
+            return isKotlinStdlib ||
+                name.startsWith("kotlinx.coroutines.") ||
+                name.startsWith("androidx.") ||
                 name.startsWith("com.google.android.material.") ||
                 name.startsWith("android.") ||
                 name.startsWith("java.") ||

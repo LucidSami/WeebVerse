@@ -7,22 +7,27 @@ import 'package:get/get.dart';
 /// Opens native or Flutter settings for [source], showing a non-crashing message when unavailable.
 Future<void> openExtensionSettings(BuildContext context, Source source) async {
   try {
+    if (source is CSource && !source.hasSettings) {
+      if (context.mounted) {
+        snackString("Source doesn't have any settings", c: context);
+      }
+      return;
+    }
+
     final methods = source.methods;
     if (methods is CloudStreamSourceMethods) {
-      if (source is CSource && !source.hasSettings) {
-        snackString("Source doesn't have any settings");
-        return;
-      }
       final opened = await methods.openNativeSettings();
-      if (!opened) {
-        snackString("Source doesn't have any settings");
+      if (!opened && context.mounted) {
+        snackString("Source doesn't have any settings", c: context);
       }
       return;
     }
 
     final preference = await methods.getPreference();
     if (preference.isEmpty) {
-      snackString("Source doesn't have any settings");
+      if (context.mounted) {
+        snackString("Source doesn't have any settings", c: context);
+      }
       return;
     }
 
@@ -33,7 +38,9 @@ Future<void> openExtensionSettings(BuildContext context, Source source) async {
       SourcePreferenceScreen(source: source, preference: preference),
     );
   } catch (e) {
-    snackString("Failed to load settings: $e");
+    if (context.mounted) {
+      snackString("Failed to load settings: $e", c: context);
+    }
   }
 }
 

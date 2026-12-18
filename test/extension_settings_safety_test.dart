@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:weebverse/Functions/Function.dart';
 import 'package:weebverse/Screens/Extensions/ExtensionSettings/SourcePreferenceScreen.dart';
 import 'package:weebverse_extension_bridge/Extensions/BridgeSourceMethods.dart';
 import 'package:weebverse_extension_bridge/Extensions/ExtensionBridge.dart'
@@ -20,6 +23,21 @@ class _StubBridge implements eb.ExtensionBridge {
 
 class _TestBridgeMethods extends BridgeSourceMethods<Source> {
   _TestBridgeMethods(super.source, super.bridge);
+}
+
+class _SettingsTestExtensionManager extends GetxController
+    implements ExtensionManager {
+  @override
+  SourceMethods createSourceMethods(Source source) {
+    final stubBridge = _StubBridge(<T>(_, _) async => <dynamic>[] as T);
+    if (source is CSource) {
+      return CloudStreamSourceMethods(source, stubBridge);
+    }
+    return _TestBridgeMethods(source, stubBridge);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -132,15 +150,33 @@ void main() {
         );
 
         await openExtensionSettings(capturedContext, csNoSettings);
-        await tester.pumpAndSettle(const Duration(seconds: 5));
+        await tester.pump();
 
+        expect(find.text("Source doesn't have any settings"), findsOneWidget);
         expect(channelInvoked, isFalse);
+
+        await tester.pumpAndSettle(const Duration(seconds: 5));
+        expect(find.text("Source doesn't have any settings"), findsNothing);
       },
     );
 
     testWidgets(
       'openExtensionSettings handles CSource with failed native open & CdSource cleanly',
       (tester) async {
+        var nativeOpenCalls = 0;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('cloudstreamExtensionBridge'),
+              (call) async {
+                if (call.method == 'openSettings') {
+                  nativeOpenCalls++;
+                  return false;
+                }
+                return null;
+              },
+            );
+        Get.put<ExtensionManager>(_SettingsTestExtensionManager());
+
         final csFailedOpen = CSource(
           id: 'anikoto',
           name: 'AniKoto',
@@ -170,10 +206,62 @@ void main() {
           ),
         );
 
+        // Trigger a toast 2s earlier so its 4s auto-dismiss timer fires midway
+        // through the settings toast — the newer toast must remain visible.
+        snackString('Installed StreamPlay', c: capturedContext);
+        await tester.pump(const Duration(seconds: 2));
+
         await openExtensionSettings(capturedContext, csFailedOpen);
+        await tester.pump();
+        expect(nativeOpenCalls, Platform.isAndroid ? 1 : 0);
+        expect(find.text("Source doesn't have any settings"), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 2, milliseconds: 500));
+        expect(find.text("Source doesn't have any settings"), findsOneWidget);
+
         await openExtensionSettings(capturedContext, desktopCs);
+        await tester.pump();
+        expect(find.text("Source doesn't have any settings"), findsOneWidget);
+
         await openExtensionSettings(capturedContext, mangaSource);
+        await tester.pump();
+        expect(find.text("Source doesn't have any settings"), findsOneWidget);
+
         await tester.pumpAndSettle(const Duration(seconds: 5));
+        expect(find.text("Source doesn't have any settings"), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'openExtensionSettings displays feedback even outside GetMaterialApp',
+      (tester) async {
+        final csNoSettings = CSource(
+          id: 'anizone',
+          name: 'AniZone',
+          hasSettings: false,
+          itemType: ItemType.anime,
+        );
+        late BuildContext capturedContext;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  capturedContext = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+
+        await openExtensionSettings(capturedContext, csNoSettings);
+        await tester.pump();
+        expect(find.text("Source doesn't have any settings"), findsOneWidget);
+
+        await tester.pumpAndSettle(const Duration(seconds: 5));
+        expect(find.text("Source doesn't have any settings"), findsNothing);
       },
     );
   });

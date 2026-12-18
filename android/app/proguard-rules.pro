@@ -2,6 +2,10 @@
 -keep class io.flutter.** { *; }
 -verbose
 
+# Keep Kotlin stdlib and Coroutines shared across ChildFirstClassLoader (Compose/AndroidX ABI)
+-keep class kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+
 # Google Play Core classes
 -keep class com.google.android.play.core.** { *; }
 
@@ -60,8 +64,8 @@
 -keep class **_Freezed {
     <init>(...);
 }
-# Keep annotations
--keepattributes *Annotation*
+# Keep annotations and signatures for Kotlin reflection & Compose
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
 # Optional optimizations
 -optimizationpasses 5
