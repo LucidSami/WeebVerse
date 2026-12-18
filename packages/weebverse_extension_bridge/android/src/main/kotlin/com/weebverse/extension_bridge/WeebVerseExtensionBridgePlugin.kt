@@ -1530,7 +1530,6 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
 
         private fun shouldDelegateToParent(name: String?): Boolean {
             if (name == null) return false
-            if (name.startsWith("androidx.compose.")) return false
             return name.startsWith("androidx.") ||
                 name.startsWith("com.google.android.material.") ||
                 name.startsWith("android.") ||

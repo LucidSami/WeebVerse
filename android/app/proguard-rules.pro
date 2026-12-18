@@ -5,7 +5,7 @@
 # Google Play Core classes
 -keep class com.google.android.play.core.** { *; }
 
-# Keep necessary AndroidX lifecycle, UI, and preference classes
+# Keep necessary AndroidX lifecycle, UI, Compose, and preference classes
 -keep class androidx.activity.** { *; }
 -keep class androidx.savedstate.** { *; }
 -keep class androidx.lifecycle.** { *; }
@@ -16,6 +16,13 @@
 -keep class androidx.coordinatorlayout.** { *; }
 -keep class androidx.transition.** { *; }
 -keep class androidx.recyclerview.** { *; }
+-keep class androidx.compose.** { *; }
+-keep class androidx.graphics.path.** { *; }
+-keep class androidx.collection.** { *; }
+-keep class androidx.customview.** { *; }
+-keep class androidx.window.** { *; }
+-keep class androidx.emoji2.** { *; }
+-keep class androidx.autofill.** { *; }
 -keep class com.google.android.material.** { *; }
 -keep class soko.ekibun.flutter_qjs.** { *; }
 

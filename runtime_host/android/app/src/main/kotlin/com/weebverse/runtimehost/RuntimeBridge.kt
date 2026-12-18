@@ -1406,11 +1406,31 @@ object RuntimeBridge {
             }
         }
 
+        val fm = realAppCompat?.supportFragmentManager
+        val fragmentsBefore = fm?.fragments?.toSet().orEmpty()
+
         return try {
             openSettingsFn(act)
+            if (fm != null && !fm.isDestroyed && !fm.isStateSaved) {
+                fm.executePendingTransactions()
+            }
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to open settings for $pluginName: ${t.message}", t)
+            if (fm != null && !fm.isDestroyed) {
+                try {
+                    val added = fm.fragments.filter { it !in fragmentsBefore }
+                    for (frag in added) {
+                        try {
+                            if (frag is androidx.fragment.app.DialogFragment) {
+                                frag.dismissAllowingStateLoss()
+                            } else {
+                                fm.beginTransaction().remove(frag).commitNowAllowingStateLoss()
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                } catch (_: Throwable) {}
+            }
             false
         }
     }
