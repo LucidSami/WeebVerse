@@ -89,13 +89,74 @@ class SimklSyncManager {
     snap?.applyTo(media);
   }
 
-  void _invalidateSimklCaches(Media media) {
-    ApiCacheManager.instance.invalidatePrefix('simkl_home_page');
-    ApiCacheManager.instance.invalidatePrefix('simkl_list_');
+  void _invalidateSimklCaches(Media media, {bool preserveHomeCaches = false}) {
+    if (!preserveHomeCaches) {
+      ApiCacheManager.instance.invalidatePrefix('simkl_home_page');
+      ApiCacheManager.instance.invalidatePrefix('simkl_list_');
+    }
     ApiCacheManager.instance.invalidatePrefix('simkl_detail_');
     ApiCacheManager.instance.invalidatePrefix('simkl_user_medialist_');
     final typePath = media.isSimklMovie ? 'movies' : 'tv';
     ApiCacheManager.instance.invalidate('simkl_detail_${typePath}_${media.id}');
+  }
+
+  void _writeThroughSimklCache(
+    String cacheKey,
+    Map<String, List<Media>> map, {
+    Duration fallbackTtl = const Duration(minutes: 5),
+  }) {
+    try {
+      final ttl = ApiCacheManager.instance.remainingTtl(cacheKey) ?? fallbackTtl;
+      ApiCacheManager.instance.set(
+        cacheKey,
+        MediaMapWrapper(mediaMap: map).toJson(),
+        ttl: ttl,
+      );
+    } catch (e) {
+      debugPrint('SimklSyncManager write-through error for $cacheKey: $e');
+    }
+  }
+
+  void _patchCachedSimklList(Media media, _SimklSnapshot snap) {
+    final typeKey = media.isSimklMovie ? 'movies' : 'shows';
+    final cacheKey = 'simkl_list_$typeKey';
+    final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(cacheKey);
+    if (cached == null) return;
+    try {
+      final map = MediaMapWrapper.fromJson(cached).mediaMap;
+      if (map.isEmpty) return;
+      final normStatus = snap.userStatus?.toUpperCase();
+      Media? matched;
+      var changed = false;
+      for (final entry in map.entries) {
+        final list = entry.value;
+        for (var i = list.length - 1; i >= 0; i--) {
+          if (list[i].id == media.id) {
+            matched = list[i];
+            if (snap.deleted) {
+              list.removeAt(i);
+              changed = true;
+            } else {
+              snap.applyTo(list[i]);
+              changed = true;
+              if (normStatus != null && entry.key != normStatus) {
+                list.removeAt(i);
+              }
+            }
+          }
+        }
+      }
+      if (!snap.deleted && normStatus != null) {
+        final bucket = map.putIfAbsent(normStatus, () => []);
+        if (!bucket.any((m) => m.id == media.id)) {
+          bucket.insert(0, matched ?? _cloneCardFrom(media, snap));
+          changed = true;
+        }
+      }
+      if (changed) {
+        _writeThroughSimklCache(cacheKey, map);
+      }
+    } catch (_) {}
   }
 
   static ({int season, int episode}) parseSeasonAndEpisode(
@@ -106,15 +167,24 @@ class SimklSyncManager {
         ? media.userSeason!
         : 1;
     var episode = 1;
+    final trimmed = episodeKey.trim();
     final seMatch = RegExp(
       r'^S(\d+)E(\d+(?:\.\d+)?)$',
       caseSensitive: false,
-    ).firstMatch(episodeKey.trim());
+    ).firstMatch(trimmed);
     if (seMatch != null) {
       season = int.tryParse(seMatch.group(1)!) ?? season;
       episode = double.tryParse(seMatch.group(2)!)?.toInt() ?? 1;
     } else {
-      episode = double.tryParse(episodeKey.trim())?.toInt() ?? 1;
+      final direct = double.tryParse(trimmed);
+      if (direct != null && direct.isFinite) {
+        episode = direct.toInt();
+      } else {
+        final numMatch = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(trimmed);
+        episode = numMatch != null
+            ? (double.tryParse(numMatch.group(1)!)?.toInt() ?? 1)
+            : 1;
+      }
     }
     return (
       season: season > 0 ? season : 1,
@@ -155,11 +225,13 @@ class SimklSyncManager {
   }
 
   void _updateLiveUi(Media media, _SimklSnapshot snap, {bool moveToTop = true}) {
-    _invalidateSimklCaches(media);
+    _invalidateSimklCaches(media, preserveHomeCaches: true);
+    _patchCachedSimklList(media, snap);
 
     final normStatus = snap.userStatus?.toUpperCase();
     final isCurrent = !snap.deleted && normStatus == 'CURRENT';
     final isPlanning = !snap.deleted && normStatus == 'PLANNING';
+    bool wroteHomeCache = false;
 
     // 1. Update SimklHomeScreen Rx lists in-memory (0ms live update)
     try {
@@ -233,9 +305,53 @@ class SimklSyncManager {
             insertIfMissing: false,
           );
         }
+        if (home.watchingMovies.value != null || home.watchingSeries.value != null) {
+          _writeThroughSimklCache('simkl_home_page', {
+            'watchingMovies': home.watchingMovies.value ?? [],
+            'watchingSeries': home.watchingSeries.value ?? [],
+            'plannedMovies': home.plannedMovies.value ?? [],
+            'plannedSeries': home.plannedSeries.value ?? [],
+            'trendingMovies': home.trendingMovies.value ?? [],
+            'trendingSeries': home.trendingSeries.value ?? [],
+          });
+          wroteHomeCache = true;
+        }
       }
     } catch (e) {
       debugPrint('SimklSyncManager: home update error: $e');
+    }
+
+    if (!wroteHomeCache) {
+      final cached = ApiCacheManager.instance.get<Map<String, dynamic>>('simkl_home_page');
+      if (cached != null) {
+        try {
+          final map = MediaMapWrapper.fromJson(cached).mediaMap;
+          final watchKey = media.isSimklMovie ? 'watchingMovies' : 'watchingSeries';
+          final planKey = media.isSimklMovie ? 'plannedMovies' : 'plannedSeries';
+          final trendKey = media.isSimklMovie ? 'trendingMovies' : 'trendingSeries';
+          void patch(String key, bool shouldContain, bool insertIfMissing) {
+            final list = map.putIfAbsent(key, () => []);
+            final idx = list.indexWhere((m) => m.id == media.id);
+            if (shouldContain) {
+              if (idx >= 0) {
+                snap.applyTo(list[idx]);
+                if (moveToTop && idx > 0 && key == watchKey) {
+                  final item = list.removeAt(idx);
+                  list.insert(0, item);
+                }
+              } else if (insertIfMissing) {
+                list.insert(0, _cloneCardFrom(media, snap));
+              }
+            } else if (idx >= 0) {
+              list.removeWhere((m) => m.id == media.id);
+            }
+          }
+          patch(watchKey, isCurrent, true);
+          patch(planKey, isPlanning, true);
+          patch(trendKey, true, false);
+          _writeThroughSimklCache('simkl_home_page', map);
+        } catch (_) {}
+      }
     }
 
     // 2. Update active Simkl MediaListViewModels (Movies = Simkl_anime, Series = Simkl_manga)
@@ -403,7 +519,6 @@ class SimklSyncManager {
         // Re-apply targetSnap in case setProgress computed slightly different fields
         targetSnap.applyTo(media);
         _recentCompletedSyncs[dedupKey] = DateTime.now();
-        Refresh.trigger(RefreshId.Simkl.homePage);
         Refresh.trigger(media.id);
       } else {
         // Rollback optimistic mutation on remote failure
@@ -491,7 +606,6 @@ class SimklSyncManager {
     if (ok) {
       targetSnap.applyTo(media);
       _recentState[_mediaKey(media)] = targetSnap;
-      Refresh.trigger(RefreshId.Simkl.homePage);
       Refresh.trigger(media.id);
     } else {
       prevSnap.applyTo(media);
@@ -522,7 +636,6 @@ class SimklSyncManager {
         Future.value(false));
 
     if (ok) {
-      Refresh.trigger(RefreshId.Simkl.homePage);
       Refresh.trigger(media.id);
     } else {
       prevSnap.applyTo(media);

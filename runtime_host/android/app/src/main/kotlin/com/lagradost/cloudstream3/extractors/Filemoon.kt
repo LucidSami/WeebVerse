@@ -103,8 +103,8 @@ open class FilemoonV2 : ExtractorApi() {
 
             val interceptedUrl = app.get(
                 iframeSrcUrl,
-                headers = if (referer != null) mapOf("Referer" to referer) else emptyMap()
-                // interceptor = resolver
+                headers = if (referer != null) mapOf("Referer" to referer) else emptyMap(),
+                interceptor = resolver
             ).url
 
             if (interceptedUrl.isNotEmpty()) {

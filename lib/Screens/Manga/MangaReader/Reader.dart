@@ -229,6 +229,7 @@ class MediaReaderState extends State<MediaReader> {
     final page = (rawPage.round() + 1).clamp(1, maxPages);
     if (page != currentPage.value) {
       currentPage.value = page;
+      updateProgress();
     }
   }
 
@@ -248,6 +249,7 @@ class MediaReaderState extends State<MediaReader> {
                 : b)
             .index;
     currentPage.value = (rawIndex + 1).clamp(1, maxPages);
+    updateProgress();
   }
 
   double currentScale = 1.0;

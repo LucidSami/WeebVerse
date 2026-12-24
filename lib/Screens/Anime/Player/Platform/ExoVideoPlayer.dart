@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:weebverse/Preferences/IsarDataClasses/DefaultPlayerSettings/DefaultPlayerSettings.dart';
-import 'package:weebverse/Screens/Anime/Player/VideoCacheManager.dart';
 import 'package:weebverse_extension_bridge/AddonManager.dart';
 import 'package:weebverse_extension_bridge/Engines/TorrentEngine/LibTorrentAddon.dart';
 import 'package:weebverse_extension_bridge/Models/Video.dart' as v;
@@ -432,7 +431,8 @@ class ExoVideoPlayer extends BaseVideoPlayer {
     _methodChannel = null;
     _eventChannel = null;
     scheduleTorrentCleanup();
-    VideoCacheManager().clearCache();
+    // Native WeebVerseExoPlayerView.dispose() removes ONLY this player's session keys,
+    // preventing races with a newly pushed episode player.
     super.dispose();
   }
 }

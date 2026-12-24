@@ -52,7 +52,7 @@ object JwPlayerHelper {
                         name = sourceName,
                         url = fixUrl(cleanUrl, mainUrl),
                     ) {
-                        this.referer = this.url
+                        this.referer = url
                         this.headers = headers
                     }
                 )
@@ -69,7 +69,7 @@ object JwPlayerHelper {
                     url = fixUrl(cleanUrl, mainUrl),
                     type = if (isM3u8) ExtractorLinkType.M3U8 else INFER_TYPE,
                 ) {
-                    this.referer = this.url
+                    this.referer = url
                     this.headers = headers
                 }
             }
@@ -81,14 +81,16 @@ object JwPlayerHelper {
         }.toList()
 
         val subtitleFiles = tracksMatches.filter {
-            (it.kind.orEmpty().contains("caption") || it.kind.orEmpty()
-                .contains("subtitle")) && it.file != null && it.label != null
+            (it.kind.orEmpty().contains("caption", ignoreCase = true) ||
+                it.kind.orEmpty().contains("subtitle", ignoreCase = true)) &&
+                !it.file.isNullOrBlank() &&
+                !it.label.isNullOrBlank()
         }.map {
             newSubtitleFile(
-                lang = it.label!!,
-                url = fixUrl(it.file!!, mainUrl),
+                lang = it.label!!.trim(),
+                url = fixUrl(it.file!!.trim(), mainUrl),
             )
-        }
+        }.distinctBy { it.url.trimEnd('/').lowercase() }
 
         extractedLinks.forEach { callback.invoke(it) }
         subtitleFiles.forEach { subtitleCallback.invoke(it) }

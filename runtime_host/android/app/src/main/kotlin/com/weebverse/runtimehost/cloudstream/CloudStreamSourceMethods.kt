@@ -23,7 +23,8 @@ private fun Any?.toRawMap(): Map<String, Any?>? {
 private fun sanitizeForCodec(value: Any?): Any? {
     return when (value) {
         null -> null
-        is Boolean, is Int, is Long, is Double, is Float, is String, is ByteArray -> value
+        is Boolean, is Int, is Long, is Double, is String, is ByteArray -> value
+        is Float -> value.toDouble()
         is Number -> value.toDouble()
         is Map<*, *> -> {
             val out = HashMap<String, Any?>(value.size)
@@ -121,7 +122,7 @@ private fun resetProviderSessionState(provider: MainAPI) {
                             field.type == java.lang.Boolean::class.java) -> {
                         field.setBoolean(provider, false)
                     }
-                    nameLower in setOf("cookies", "wiredata", "headers", "session") -> {
+                    nameLower in setOf("cookies", "wiredata", "session") -> {
                         val v = field.get(provider)
                         if (v is MutableMap<*, *>) {
                             v.clear()
@@ -382,6 +383,69 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         return res.withExtraData(topLevel, usedKeys)
     }
 
+    private fun normalizeSubtitleUrl(raw: String?): String? {
+        var s = raw?.trim().orEmpty()
+        if (s.isEmpty() || s.equals("null", ignoreCase = true)) return null
+        if (s.startsWith("//")) s = "https:$s"
+        if (Regex("""\.(?:jpe?g|png|webp|gif|bmp|ico|avif|svg)(?:$|[?#])""", RegexOption.IGNORE_CASE).containsMatchIn(s)) {
+            return null
+        }
+        return s
+    }
+
+    private fun canonicalSubtitleKey(raw: String?): String {
+        val clean = normalizeSubtitleUrl(raw) ?: return ""
+        return try {
+            val uri = java.net.URI(clean)
+            val scheme = uri.scheme?.lowercase() ?: ""
+            if (scheme != "http" && scheme != "https") {
+                return clean.substringBefore('#').lowercase()
+            }
+            val host = uri.host?.lowercase() ?: return clean.substringBefore('#').lowercase()
+            val portPart = if (uri.port != -1 &&
+                !((scheme == "http" && uri.port == 80) || (scheme == "https" && uri.port == 443))
+            ) ":${uri.port}" else ""
+            var path = (uri.rawPath ?: "").replace(Regex("/{2,}"), "/")
+            if (path.length > 1 && path.endsWith("/")) path = path.dropLast(1)
+            val query = uri.rawQuery
+                ?.split('&')
+                ?.filter { pair ->
+                    val k = pair.substringBefore('=').lowercase()
+                    k.isNotEmpty() && !k.startsWith("utm_") && k !in setOf("fbclid", "gclid", "yclid", "_", "cb", "cachebust")
+                }
+                ?.sorted()
+                ?.joinToString("&")
+                .orEmpty()
+            if (query.isNotEmpty()) "$host$portPart$path?$query" else "$host$portPart$path"
+        } catch (_: Throwable) {
+            clean.substringBefore('#').trimEnd('/').lowercase()
+        }
+    }
+
+    private fun normalizeSubtitleLang(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return "Subtitle"
+        val resolved = runCatching {
+            val tag = SubtitleHelper.fromLanguageToTagIETF(trimmed)
+                ?: SubtitleHelper.fromCodeToLangTagIETF(trimmed)
+            tag?.let { SubtitleHelper.fromTagToEnglishLanguageName(it) }
+        }.getOrNull()
+        return if (!resolved.isNullOrBlank() && trimmed.length <= 5) resolved else trimmed
+    }
+
+    private fun escapeJsonString(value: String): String = buildString(value.length + 2) {
+        for (c in value) {
+            when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(c)
+            }
+        }
+    }
+
     suspend fun loadLinks(data: String): List<Map<String, Any?>> {
         Log.d(TAG, "loadLinks called with data: $data")
         if (isInvalidData(data)) {
@@ -390,19 +454,24 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
         val rawLinks = java.util.concurrent.CopyOnWriteArrayList<ExtractorLink>()
         val subtitles = java.util.concurrent.CopyOnWriteArrayList<Map<String, Any?>>()
+        val seenSubKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         var cloudflareError: Throwable? = null
 
         val onSubtitle: (SubtitleFile) -> Unit = { subtitle ->
-            Log.d(TAG, "Subtitle found: ${subtitle.url}")
-            subtitles.add(
-                subtitle.withExtraData(
-                    mapOf(
-                        "file" to subtitle.url,
-                        "label" to subtitle.lang
-                    ),
-                    setOf("url", "lang")
+            val cleanUrl = normalizeSubtitleUrl(subtitle.url)
+            val key = canonicalSubtitleKey(cleanUrl)
+            if (cleanUrl != null && key.isNotEmpty() && seenSubKeys.add(key)) {
+                Log.d(TAG, "Subtitle found: $cleanUrl")
+                subtitles.add(
+                    subtitle.withExtraData(
+                        mapOf(
+                            "file" to cleanUrl,
+                            "label" to normalizeSubtitleLang(subtitle.lang)
+                        ),
+                        setOf("url", "lang")
+                    )
                 )
-            )
+            }
         }
         val onLink: (ExtractorLink) -> Unit = { link ->
             Log.d(TAG, "Link found: ${link.url}")
@@ -430,7 +499,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     e.message?.contains("was expecting") == true
 
                 if (isJsonError && data.startsWith("http")) {
-                    val wrapped = "[{\"source\":\"$data\"}]"
+                    val wrapped = "[{\"source\":\"${escapeJsonString(data)}\"}]"
                     Log.i(TAG, "Retrying loadLinks with wrapped JSON: $wrapped")
                     try {
                         provider.loadLinks(wrapped, false, onSubtitle, onLink)
@@ -446,39 +515,14 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
 
         if (rawLinks.isEmpty() && data.startsWith("http") && !data.contains("[{") && !data.contains("{\"")) {
-            Log.i(TAG, "Smart Fallback: Calling provider.load($data)")
-            var smartFallbackSucceeded = false
+            val defaultReferer = provider.mainUrl.takeIf { it.isNotBlank() }?.let { "${it.trimEnd('/')}/" }
+            Log.i(TAG, "Direct loadExtractor fallback for: $data (referer=$defaultReferer)")
             try {
-                val res = provider.load(data)
-                val extractedData = when (res) {
-                    is MovieLoadResponse -> res.dataUrl
-                    is TvSeriesLoadResponse -> res.episodes.firstOrNull()?.data
-                    is AnimeLoadResponse -> res.episodes.values.firstOrNull()?.firstOrNull()?.data
-                    is LiveStreamLoadResponse -> res.dataUrl
-                    is TorrentLoadResponse -> res.magnet?.takeIf { it.isNotBlank() } ?: res.torrent
-                    else -> null
-                }
-
-                if (extractedData != null && !isInvalidData(extractedData) && extractedData != data) {
-                    Log.i(TAG, "Smart Fallback successful, found dataUrl: $extractedData. Retrying loadLinks...")
-                    provider.loadLinks(extractedData, false, onSubtitle, onLink)
-                    smartFallbackSucceeded = rawLinks.isNotEmpty()
-                }
+                loadExtractor(data, defaultReferer, onSubtitle, onLink)
             } catch (e: Throwable) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
-                Log.e(TAG, "Smart Fallback failed for $data — falling through to loadExtractor", e)
-            }
-
-            if (!smartFallbackSucceeded && rawLinks.isEmpty()) {
-                Log.i(TAG, "Final resort: direct loadExtractor for: $data")
-                try {
-                    loadExtractor(data, "", onSubtitle, onLink)
-                } catch (e: Throwable) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
-                    Log.e(TAG, "Final resort loadExtractor also failed for $data", e)
-                }
+                Log.e(TAG, "Direct loadExtractor fallback failed for $data", e)
             }
         }
 
@@ -486,7 +530,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             throw cloudflareError!!
         }
 
-        val finalSubtitles = subtitles.distinctBy { it["file"]?.toString() ?: it.toString() }
+        val finalSubtitles = subtitles.toList()
         val links = rawLinks.map { linkToMap(it, finalSubtitles) }
         Log.d(TAG, "loadLinks returning ${links.size} links with ${finalSubtitles.size} subtitles")
         return links
@@ -498,30 +542,25 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             Log.w(TAG, "isInvalidData returned true for: $data")
             return
         }
-        val subtitles = java.util.concurrent.CopyOnWriteArrayList<Map<String, Any?>>()
+        val seenSubKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val linksFound = java.util.concurrent.atomic.AtomicBoolean(false)
         var cloudflareError: Throwable? = null
 
         val onSubtitleStream: (SubtitleFile) -> Unit = { subtitle ->
-            Log.d(TAG, "Subtitle found (stream): ${subtitle.url}")
-            val subMap = subtitle.withExtraData(
-                mapOf(
-                    "file" to subtitle.url,
-                    "label" to subtitle.lang
-                ),
-                setOf("url", "lang")
-            )
-            subtitles.add(subMap)
-            // Notify stream listeners of late subtitles so already-received links get them
-            @Suppress("UNCHECKED_CAST")
-            val codecSub = sanitizeForCodec(
-                mapOf(
-                    "_eventType" to "subtitle",
-                    "file" to subtitle.url,
-                    "label" to subtitle.lang
+            val cleanUrl = normalizeSubtitleUrl(subtitle.url)
+            val key = canonicalSubtitleKey(cleanUrl)
+            if (cleanUrl != null && key.isNotEmpty() && seenSubKeys.add(key)) {
+                Log.d(TAG, "Subtitle found (stream): $cleanUrl")
+                val codecSub = subtitle.withExtraData(
+                    mapOf(
+                        "_eventType" to "subtitle",
+                        "file" to cleanUrl,
+                        "label" to normalizeSubtitleLang(subtitle.lang)
+                    ),
+                    setOf("url", "lang")
                 )
-            ) as Map<String, Any?>
-            onLinkFound(codecSub)
+                onLinkFound(codecSub)
+            }
         }
         val onLinkStream: (ExtractorLink) -> Unit = { link ->
             Log.d(TAG, "Link found (stream): ${link.url}")
@@ -552,7 +591,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
                     e.message?.contains("was expecting") == true
 
                 if (isJsonError && data.startsWith("http")) {
-                    val wrapped = "[{\"source\":\"$data\"}]"
+                    val wrapped = "[{\"source\":\"${escapeJsonString(data)}\"}]"
                     Log.i(TAG, "Retrying loadLinksStream with wrapped JSON: $wrapped")
                     try {
                         provider.loadLinks(wrapped, false, onSubtitleStream, onLinkStream)
@@ -568,39 +607,14 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
 
         if (!linksFound.get() && data.startsWith("http") && !data.contains("[{") && !data.contains("{\"")) {
-            Log.i(TAG, "Smart Fallback (stream): Calling provider.load($data)")
-            var smartFallbackSucceeded = false
+            val defaultReferer = provider.mainUrl.takeIf { it.isNotBlank() }?.let { "${it.trimEnd('/')}/" }
+            Log.i(TAG, "Direct loadExtractor fallback (stream) for: $data (referer=$defaultReferer)")
             try {
-                val res = provider.load(data)
-                val extractedData = when (res) {
-                    is MovieLoadResponse -> res.dataUrl
-                    is TvSeriesLoadResponse -> res.episodes.firstOrNull()?.data
-                    is AnimeLoadResponse -> res.episodes.values.firstOrNull()?.firstOrNull()?.data
-                    is LiveStreamLoadResponse -> res.dataUrl
-                    is TorrentLoadResponse -> res.magnet?.takeIf { it.isNotBlank() } ?: res.torrent
-                    else -> null
-                }
-
-                if (extractedData != null && !isInvalidData(extractedData) && extractedData != data) {
-                    Log.i(TAG, "Smart Fallback (stream) successful, found dataUrl: $extractedData. Retrying loadLinks...")
-                    provider.loadLinks(extractedData, false, onSubtitleStream, onLinkStream)
-                    smartFallbackSucceeded = linksFound.get()
-                }
+                loadExtractor(data, defaultReferer, onSubtitleStream, onLinkStream)
             } catch (e: Throwable) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
-                Log.e(TAG, "Smart Fallback (stream) failed for $data — falling through to loadExtractor", e)
-            }
-
-            if (!smartFallbackSucceeded && !linksFound.get()) {
-                Log.i(TAG, "Final resort (stream): direct loadExtractor for: $data")
-                try {
-                    loadExtractor(data, "", onSubtitleStream, onLinkStream)
-                } catch (e: Throwable) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
-                    Log.e(TAG, "Final resort (stream) loadExtractor also failed for $data", e)
-                }
+                Log.e(TAG, "Direct loadExtractor fallback (stream) failed for $data", e)
             }
         }
 

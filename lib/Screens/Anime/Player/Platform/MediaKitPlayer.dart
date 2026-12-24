@@ -58,7 +58,7 @@ class MediaKitPlayer extends BaseVideoPlayer {
     player = Player(
       configuration: const PlayerConfiguration(
         logLevel: kDebugMode ? MPVLogLevel.warn : MPVLogLevel.error,
-        bufferSize: 1024 * 1024 * 256,
+        bufferSize: 1024 * 1024 * 64,
       ),
     );
 
@@ -68,7 +68,6 @@ class MediaKitPlayer extends BaseVideoPlayer {
     );
 
     if (player.platform is NativePlayer) {
-      _configureNativePlayerCaching();
       final auto = MPVDecoder(
         id: "auto",
         name: "Auto",
@@ -111,38 +110,81 @@ class MediaKitPlayer extends BaseVideoPlayer {
     }
   }
 
-  Future<void> _configureNativePlayerCaching() async {
-    if (player.platform is NativePlayer) {
-      try {
-        final cacheDir = await VideoCacheManager().getCacheDirPath();
-        await _setNativeProperty("profile", "fast");
-        await _setNativeProperty("video-sync", "audio");
-        await _setNativeProperty("initial-audio-sync", "yes");
-        await _setNativeProperty("demuxer-thread", "yes");
-        await _setNativeProperty("demuxer-readahead-secs", "300"); // Bounded 5-min readahead so multi-GB movies don't thrash disk
-        await _setNativeProperty("cache", "yes");
-        await _setNativeProperty("cache-on-disk", "yes");
-        await _setNativeProperty("cache-secs", "300");
-        await _setNativeProperty("cache-pause", "yes");
-        await _setNativeProperty("cache-pause-initial", "yes");
-        await _setNativeProperty("cache-pause-wait", "2");
-        await _setNativeProperty("network-timeout", "30");
-        await _setNativeProperty(
-          "stream-lavf-o",
-          "reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=5,rw_timeout=30000000",
-        );
-        await _setNativeProperty("cache-dir", cacheDir);
-        await _setNativeProperty("demuxer-max-bytes", "67108864"); // 64 MB RAM cap; rest spills to disk cache
-        await _setNativeProperty("demuxer-max-back-bytes", "67108864"); // 64 MB RAM back-buffer + disk seek-back
-        await _setNativeProperty("framedrop", "vo");
-        await _setNativeProperty("vd-lavc-framedrop", "nonkey");
+  String? _currentSessionCacheDir;
 
-        // Apply custom MPV config if enabled in player settings
-        await _applyCustomMpvConfig();
-      } catch (e) {
-        debugPrint("Error configuring native player caching: $e");
-      }
+  bool _isLocalOrLocalhostUrl(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return true;
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('file://') || lower.startsWith('/')) return true;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return host == '127.0.0.1' ||
+        host == 'localhost' ||
+        host == '::1' ||
+        host == '0.0.0.0';
+  }
+
+  Future<void> _trySetNativeProperty(String key, String value) async {
+    try {
+      await _setNativeProperty(key, value);
+    } catch (e) {
+      debugPrint("MPV property $key=$value skipped: $e");
     }
+  }
+
+  Future<void> _configureNativePlayerCaching({
+    required bool isLocalOrLocalhost,
+    String? sessionCacheDir,
+  }) async {
+    if (player.platform is! NativePlayer) return;
+    await _trySetNativeProperty("profile", "fast");
+    await _trySetNativeProperty("video-sync", "audio");
+    await _trySetNativeProperty("initial-audio-sync", "yes");
+    await _trySetNativeProperty("demuxer-thread", "yes");
+    await _trySetNativeProperty("network-timeout", "30");
+    await _trySetNativeProperty(
+      "stream-lavf-o",
+      "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,rw_timeout=30000000",
+    );
+    await _trySetNativeProperty("cache-pause", "yes");
+    await _trySetNativeProperty("cache-pause-initial", "yes");
+    await _trySetNativeProperty("cache-pause-wait", "2");
+
+    if (isLocalOrLocalhost) {
+      // Avoid double disk caching for TorrServer / Aniyomi localhost / local files.
+      await _trySetNativeProperty("cache", "auto");
+      await _trySetNativeProperty("cache-on-disk", "no");
+      await _trySetNativeProperty("demuxer-readahead-secs", "60");
+      await _trySetNativeProperty("cache-secs", "60");
+      await _trySetNativeProperty("demuxer-max-bytes", "67108864"); // 64 MB
+      await _trySetNativeProperty("demuxer-max-back-bytes", "33554432"); // 32 MB
+    } else {
+      // Aggressive full-episode disk-backed preloading with bounded RAM metadata.
+      await _trySetNativeProperty("cache", "yes");
+      await _trySetNativeProperty("cache-on-disk", "yes");
+      if (!Platform.isWindows) {
+        await _trySetNativeProperty("demuxer-cache-unlink-files", "immediate");
+      }
+      if (sessionCacheDir != null && sessionCacheDir.isNotEmpty) {
+        try {
+          await _setNativeProperty("demuxer-cache-dir", sessionCacheDir);
+        } catch (_) {
+          await _trySetNativeProperty("cache-dir", sessionCacheDir);
+        }
+      }
+      await _trySetNativeProperty("demuxer-readahead-secs", "3600");
+      await _trySetNativeProperty("cache-secs", "3600");
+      await _trySetNativeProperty("demuxer-max-bytes", "1073741824"); // 1 GiB disk cache
+      await _trySetNativeProperty("demuxer-max-back-bytes", "268435456"); // 256 MiB seek-back
+    }
+
+    await _trySetNativeProperty("framedrop", "vo");
+    await _trySetNativeProperty("vd-lavc-framedrop", "nonkey");
+
+    // Apply custom MPV config if enabled in player settings
+    await _applyCustomMpvConfig();
   }
 
   Future<void> _applyCustomMpvConfig() async {
@@ -246,12 +288,22 @@ class MediaKitPlayer extends BaseVideoPlayer {
     _lastEpisodeNumber = episodeNumber;
     clearSubtitles();
     final url = await resolvePlaybackUrl(video, episodeNumber: episodeNumber);
+    final isLocalOrLocalhost = _isLocalOrLocalhostUrl(url);
+    final previousSessionDir = _currentSessionCacheDir;
+    _currentSessionCacheDir = isLocalOrLocalhost
+        ? null
+        : await VideoCacheManager().createSessionCacheDir();
 
-    await VideoCacheManager().clearMpvTempCache();
-    await _configureNativePlayerCaching();
+    await _configureNativePlayerCaching(
+      isLocalOrLocalhost: isLocalOrLocalhost,
+      sessionCacheDir: _currentSessionCacheDir,
+    );
     await videoController.player.open(
       Media(url, start: duration, httpHeaders: video.headers),
     );
+    if (previousSessionDir != null) {
+      unawaited(VideoCacheManager().clearSessionCache(previousSessionDir));
+    }
     final externalAudios = (video.audios ?? const <v.Track>[])
         .where((a) => a.file != null && a.file!.trim().isNotEmpty && int.tryParse(a.file!.trim()) == null)
         .toList();
@@ -328,10 +380,16 @@ class MediaKitPlayer extends BaseVideoPlayer {
       sub.cancel();
     }
     _playerSubscriptions.clear();
+    final sessionDir = _currentSessionCacheDir;
+    _currentSessionCacheDir = null;
     super.dispose();
-    player.dispose();
+    final disposeFuture = player.dispose();
     scheduleTorrentCleanup();
-    VideoCacheManager().clearMpvTempCache();
+    unawaited(
+      disposeFuture
+          .catchError((_) {})
+          .whenComplete(() => VideoCacheManager().clearSessionCache(sessionDir)),
+    );
   }
 
   @override
@@ -355,19 +413,16 @@ class MediaKitPlayer extends BaseVideoPlayer {
       audios.value = e.audio;
 
       final currentTrack = videoController.player.state.track.subtitle;
-      if (currentTrack == SubtitleTrack.auto() || currentTrack == SubtitleTrack.no()) {
+      final showSub = (settings is PlayerSettings) ? settings.showSubtitle : true;
+      if (showSub && (currentTrack == SubtitleTrack.auto() || currentTrack == SubtitleTrack.no())) {
         final validTracks = e.subtitle.where(
           (t) => t != SubtitleTrack.auto() && t != SubtitleTrack.no(),
         );
-        bool isEng(SubtitleTrack t) {
-          final title = (t.title ?? '').toLowerCase();
-          final lang = (t.language ?? '').toLowerCase();
-          return title.contains('english') ||
-              title.contains('eng') ||
-              lang.contains('english') ||
-              lang.contains('eng') ||
-              lang == 'en';
-        }
+        bool isEng(SubtitleTrack t) => BaseVideoPlayer.isEnglishSubtitleMeta(
+              label: t.title,
+              lang: t.language,
+              uri: t.uri ? t.id : null,
+            );
 
         final preferredTrack = validTracks.firstWhereOrNull(
               (t) => isEng(t) && !((t.title ?? '').toLowerCase().contains('sign')),
@@ -392,9 +447,12 @@ class MediaKitPlayer extends BaseVideoPlayer {
         isBuffering.value = value;
       });
       observeNativePropertyDouble("demuxer-cache-time", (v) async {
-        if (v < 1.0) {
+        final dur = maxTime.value;
+        final pos = currentTime.value;
+        final nearEof = dur > Duration.zero && (dur - pos) <= const Duration(seconds: 5);
+        if (v < 1.0 && !nearEof) {
           isBuffering.value = true;
-        } else if (!pausedForCache && v >= 1.5 && isBuffering.value) {
+        } else if (!pausedForCache && (v >= 1.5 || nearEof) && isBuffering.value) {
           isBuffering.value = false;
         }
       });
@@ -438,15 +496,11 @@ class MediaKitPlayer extends BaseVideoPlayer {
             element != SubtitleTrack.auto() &&
             element != SubtitleTrack.no(),
       );
-      bool isEng(SubtitleTrack t) {
-        final title = (t.title ?? '').toLowerCase();
-        final lang = (t.language ?? '').toLowerCase();
-        return title.contains('english') ||
-            title.contains('eng') ||
-            lang.contains('english') ||
-            lang.contains('eng') ||
-            lang == 'en';
-      }
+      bool isEng(SubtitleTrack t) => BaseVideoPlayer.isEnglishSubtitleMeta(
+            label: t.title,
+            lang: t.language,
+            uri: t.uri ? t.id : null,
+          );
 
       final preferred = validTracks.firstWhereOrNull(
             (t) => isEng(t) && !((t.title ?? '').toLowerCase().contains('sign')),

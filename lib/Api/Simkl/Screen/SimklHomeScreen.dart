@@ -14,6 +14,7 @@ import '../../../Services/Screens/BaseHomeScreen.dart';
 import '../../../main.dart';
 import '../Simkl.dart';
 import '../SimklQueries.dart';
+import '../SimklSyncManager.dart';
 
 class SimklHomeScreen extends BaseHomeScreen {
   final SimklController simkl;
@@ -76,7 +77,13 @@ class SimklHomeScreen extends BaseHomeScreen {
           .get<Map<String, dynamic>>(SimklQueries.homePageCacheKey);
       if (cached != null) {
         try {
-          _populate(MediaMapWrapper.fromJson(cached).mediaMap);
+          final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
+          for (final list in decoded.values) {
+            for (final m in list) {
+              SimklSyncManager.instance.applyToMedia(m);
+            }
+          }
+          _populate(decoded);
         } catch (_) {}
       }
     }

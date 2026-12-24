@@ -140,8 +140,12 @@ object RuntimeBridge {
             com.lagradost.cloudstream3.MainActivity.context = activity
         } else {
             lastKnownActivity = null
+            val prevAppCtx = com.lagradost.cloudstream3.MainActivity.activity?.applicationContext
             com.lagradost.cloudstream3.MainActivity.activity = null
             com.lagradost.cloudstream3.MainActivity.context = null
+            if (prevAppCtx != null) {
+                com.lagradost.api.setContext(WeakReference(prevAppCtx))
+            }
         }
     }
 
@@ -193,10 +197,13 @@ object RuntimeBridge {
                 object : Application.ActivityLifecycleCallbacks {
                     override fun onActivityResumed(activity: Activity) {
                         lastKnownActivity = WeakReference(activity)
+                        com.lagradost.api.setContext(WeakReference(activity))
                         com.lagradost.cloudstream3.MainActivity.activity = activity
                         com.lagradost.cloudstream3.MainActivity.context = activity
                     }
                     override fun onActivityCreated(a: Activity, b: Bundle?) {
+                        lastKnownActivity = WeakReference(a)
+                        com.lagradost.api.setContext(WeakReference(a))
                         com.lagradost.cloudstream3.MainActivity.activity = a
                         com.lagradost.cloudstream3.MainActivity.context = a
                     }
@@ -205,7 +212,10 @@ object RuntimeBridge {
                     override fun onActivityStopped(a: Activity) {}
                     override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
                     override fun onActivityDestroyed(a: Activity) {
-                        if (lastKnownActivity?.get() === a) lastKnownActivity = null
+                        if (lastKnownActivity?.get() === a) {
+                            lastKnownActivity = null
+                            com.lagradost.api.setContext(WeakReference(a.applicationContext))
+                        }
                         if (com.lagradost.cloudstream3.MainActivity.activity === a) {
                             com.lagradost.cloudstream3.MainActivity.activity = null
                             com.lagradost.cloudstream3.MainActivity.context = null
@@ -1741,8 +1751,14 @@ object RuntimeBridge {
             "bitrate" to it.bitrate,
             "headers" to resolvedHeaders,
             "preferred" to it.preferred,
-            "subtitles" to it.subtitleTracks.map { t -> mapOf("file" to t.url, "label" to t.lang) },
-            "audios" to it.audioTracks.map { t -> mapOf("file" to t.url, "label" to t.lang) },
+            "subtitles" to it.subtitleTracks
+                .filter { t -> t.url.isNotBlank() && !t.url.trim().equals("null", true) }
+                .distinctBy { t -> t.url.trim().substringBefore('#').trimEnd('/').lowercase() }
+                .map { t -> mapOf("file" to t.url.trim(), "label" to t.lang.trim().ifBlank { "Subtitle" }) },
+            "audios" to it.audioTracks
+                .filter { t -> t.url.isNotBlank() && !t.url.trim().equals("null", true) }
+                .distinctBy { t -> t.url.trim().substringBefore('#').trimEnd('/').lowercase() }
+                .map { t -> mapOf("file" to t.url.trim(), "label" to t.lang.trim().ifBlank { "Audio" }) },
             "timestamps" to it.timestamps.map { ts ->
                 mapOf(
                     "start" to ts.start,

@@ -27,7 +27,7 @@ class WeebVerseExoPlayerPlugin : FlutterPlugin, ActivityAware, MethodChannel.Met
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
-        ExoVideoCache.warmUpAsync(binding.applicationContext)
+        ExoVideoCache.purgeAllOnColdStartAsync(binding.applicationContext)
 
         binding.platformViewRegistry.registerViewFactory(
             "weebverse/exo_player_view",

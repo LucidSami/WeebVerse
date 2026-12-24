@@ -106,15 +106,22 @@ open class Gdriveplayer : ExtractorApi() {
             )
         }
 
-        subData?.addMarks("file")?.addMarks("kind")?.addMarks("label").let { dataSub ->
-            tryParseJson<List<Tracks>>("[$dataSub]")?.map { sub ->
-                subtitleCallback.invoke(
-                    newSubtitleFile(
-                        sub.label,
-                        httpsify(sub.file)
+        subData?.addMarks("file")?.addMarks("kind")?.addMarks("label")?.let { dataSub ->
+            tryParseJson<List<Tracks>>("[$dataSub]")
+                ?.filter { sub ->
+                    val kind = sub.kind.lowercase()
+                    (kind.isEmpty() || kind.contains("caption") || kind.contains("subtitle")) &&
+                        sub.file.isNotBlank()
+                }
+                ?.distinctBy { it.file.trim().trimEnd('/').lowercase() }
+                ?.map { sub ->
+                    subtitleCallback.invoke(
+                        newSubtitleFile(
+                            sub.label.ifBlank { "Subtitle" },
+                            httpsify(sub.file.trim())
+                        )
                     )
-                )
-            }
+                }
         }
 
     }

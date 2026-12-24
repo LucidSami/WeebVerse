@@ -87,7 +87,7 @@ private fun resetProviderSessionState(provider: MainAPI) {
                             field.type == java.lang.Boolean::class.java) -> {
                         field.setBoolean(provider, false)
                     }
-                    nameLower in setOf("cookies", "wiredata", "headers", "session") -> {
+                    nameLower in setOf("cookies", "wiredata", "session") -> {
                         val v = field.get(provider)
                         if (v is MutableMap<*, *>) {
                             v.clear()
@@ -353,19 +353,31 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
         val rawLinks = CopyOnWriteArrayList<ExtractorLink>()
         val subtitles = CopyOnWriteArrayList<Map<String, Any?>>()
+        val seenSubKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         var cloudflareError: Throwable? = null
 
         val onSubtitle: (SubtitleFile) -> Unit = { subtitle ->
-            Logger.log("Subtitle found: ${subtitle.url}")
-            subtitles.add(
-                subtitle.withExtraData(
-                    mapOf(
-                        "file" to subtitle.url,
-                        "label" to subtitle.lang
-                    ),
-                    setOf("url", "lang")
+            var cleanUrl = subtitle.url.trim()
+            if (cleanUrl.startsWith("//")) cleanUrl = "https:$cleanUrl"
+            val normKey = cleanUrl
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore('#')
+                .trimEnd('/')
+                .lowercase()
+            if (normKey.isNotEmpty() && normKey != "null" && seenSubKeys.add(normKey)) {
+                Logger.log("Subtitle found: $cleanUrl")
+                val label = subtitle.lang.trim().takeIf { it.isNotEmpty() && !it.equals("null", true) } ?: "Subtitle"
+                subtitles.add(
+                    subtitle.withExtraData(
+                        mapOf(
+                            "file" to cleanUrl,
+                            "label" to label
+                        ),
+                        setOf("url", "lang")
+                    )
                 )
-            )
+            }
         }
         val onLink: (ExtractorLink) -> Unit = { link ->
             Logger.log("Link found: ${link.url}")
@@ -409,38 +421,14 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
         }
 
         if (rawLinks.isEmpty() && data.startsWith("http") && !data.contains("[{") && !data.contains("{\"")) {
-            Logger.log("Smart Fallback: Calling provider.load($data)")
-            var smartFallbackSucceeded = false
+            val defaultReferer = provider.mainUrl.takeIf { it.isNotBlank() }?.let { "${it.trimEnd('/')}/" }
+            Logger.log("Direct loadExtractor fallback for: $data (referer=$defaultReferer)")
             try {
-                val extractedData = when (val res = provider.load(data)) {
-                    is MovieLoadResponse -> res.dataUrl
-                    is TvSeriesLoadResponse -> res.episodes.firstOrNull()?.data
-                    is AnimeLoadResponse -> res.episodes.values.firstOrNull()?.firstOrNull()?.data
-                    is LiveStreamLoadResponse -> res.dataUrl
-                    is TorrentLoadResponse -> res.magnet?.takeIf { it.isNotBlank() } ?: res.torrent
-                    else -> null
-                }
-
-                if (extractedData != null && !isInvalidData(extractedData) && extractedData != data) {
-                    Logger.log("Smart Fallback successful, found dataUrl: $extractedData. Retrying loadLinks...")
-                    provider.loadLinks(extractedData, false, onSubtitle, onLink)
-                    smartFallbackSucceeded = rawLinks.isNotEmpty()
-                }
+                loadExtractor(data, defaultReferer, onSubtitle, onLink)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
-                Logger.log("Smart Fallback failed for $data — falling through to loadExtractor", e)
-            }
-
-            if (!smartFallbackSucceeded && rawLinks.isEmpty()) {
-                Logger.log("Final resort: direct loadExtractor for: $data")
-                try {
-                    loadExtractor(data, "", onSubtitle, onLink)
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    if (isCloudflareThrowable(e) && cloudflareError == null) cloudflareError = e
-                    Logger.log("Final resort loadExtractor also failed for $data", e)
-                }
+                Logger.log("Direct loadExtractor fallback also failed for $data", e)
             }
         }
 
@@ -448,7 +436,7 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             throw cloudflareError!!
         }
 
-        val finalSubtitles = subtitles.distinctBy { it["file"]?.toString() ?: it.toString() }
+        val finalSubtitles = subtitles.toList()
         val links = rawLinks.map { linkToMap(it, finalSubtitles) }
         Logger.log("loadLinks returning ${links.size} links with ${finalSubtitles.size} subtitles")
         return links

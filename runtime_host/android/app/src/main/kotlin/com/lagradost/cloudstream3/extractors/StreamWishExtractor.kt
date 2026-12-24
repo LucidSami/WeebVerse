@@ -20,7 +20,7 @@ class Mwish : StreamWishExtractor() {
 
 class Hgcloudto : StreamWishExtractor() {
     override val name = "Hgcloud"
-    override val mainUrl = "https://Hgcloud.to"
+    override val mainUrl = "https://hgcloud.to"
 }
 
 class Dwish : StreamWishExtractor() {
@@ -207,9 +207,7 @@ open class StreamWishExtractor : ExtractorApi() {
             val interceptedStreamUrl = app.get(
                 url,
                 headers = if (referer != null) mapOf("Referer" to referer) else emptyMap(),
-                // NiceHttp 0.4.16 doesn't seem to have interceptor in standard get, 
-                // but we can't easily fix specialized WebViewResolver usage if it expects it.
-                // Assuming NiceHttp version might be the issue.
+                interceptor = webViewM3u8Resolver,
             ).url
 
             if (interceptedStreamUrl.isNotEmpty()) {

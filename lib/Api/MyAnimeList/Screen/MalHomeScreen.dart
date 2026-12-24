@@ -61,15 +61,17 @@ class MalHomeScreen extends BaseHomeScreen {
 
   @override
   Future<void> loadAll({bool force = false}) async {
-    if (force) {
-      TrackSyncManager.instance.clearRecentOverrides();
-    }
     if (!force && animeContinue.value == null) {
       final cached = ApiCacheManager.instance.get<Map<String, dynamic>>('mal_home_page');
       if (cached != null) {
         try {
           final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
           if (decoded.isNotEmpty && decoded.values.any((items) => items.isNotEmpty)) {
+            for (final list in decoded.values) {
+              for (final m in list) {
+                TrackSyncManager.instance.applyToMedia(m);
+              }
+            }
             _setMediaList(decoded);
           }
         } catch (_) {}
@@ -104,6 +106,9 @@ class MalHomeScreen extends BaseHomeScreen {
     try {
       final res = await Mal.query!.initHomePage(force: force);
       if (res != null && res.isNotEmpty) {
+        if (force) {
+          TrackSyncManager.instance.clearRecentOverrides();
+        }
         _setMediaList(res);
       } else if (animeContinue.value == null) {
         snackString("MyAnimeList API is down or unreachable");

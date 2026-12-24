@@ -177,15 +177,19 @@ class NovelReaderState extends State<NovelReader> {
 
   void _restoreProgress() {
     final saved = loadCustomData<double>("$_progressKey-scrollProgress");
-    if (saved != null && saved > 0) {
-      // Wait one more frame so Html has laid out and maxScrollExtent is real.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (saved != null && saved > 0) {
         jumpToProgress(saved);
-        _restoredProgress = true;
-      });
-    } else {
+      }
       _restoredProgress = true;
-    }
+      // Short chapters that fit within a single screen cannot scroll past 0.
+      if (scrollController.hasClients &&
+          scrollController.position.maxScrollExtent <= 0) {
+        scrollProgress.value = 1.0;
+        updateProgress();
+      }
+    });
   }
 
   DateTime _lastScrollSaveTime = DateTime.fromMillisecondsSinceEpoch(0);
@@ -194,7 +198,11 @@ class NovelReaderState extends State<NovelReader> {
     if (!scrollController.hasClients) return;
     final max = scrollController.position.maxScrollExtent;
     final offset = scrollController.offset;
-    scrollProgress.value = max > 0 ? (offset / max).clamp(0.0, 1.0) : 0.0;
+    scrollProgress.value = max > 0 ? (offset / max).clamp(0.0, 1.0) : 1.0;
+
+    if (scrollProgress.value > 0.95) {
+      updateProgress();
+    }
 
     if (_restoredProgress) {
       final now = DateTime.now();

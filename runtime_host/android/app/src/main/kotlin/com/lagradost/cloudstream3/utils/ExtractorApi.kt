@@ -563,9 +563,10 @@ suspend fun loadExtractor(
     val compareUrl = currentUrl.lowercase().replace(schemaStripRegex, "")
 
     // Iterate in reverse order so the new registered ExtractorApi takes priority
-    for (index in extractorApis.lastIndex downTo 0) {
-        val extractor = extractorApis[index]
-        if (compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, ""))) {
+    val snapshot = synchronized(extractorApis) { extractorApis.toList() }
+    for (index in snapshot.lastIndex downTo 0) {
+        val extractor = snapshot[index]
+        if (compareUrl.startsWith(extractor.mainUrl.lowercase().replace(schemaStripRegex, ""))) {
             try {
                 extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
             } catch (t: Throwable) {
@@ -580,11 +581,11 @@ suspend fun loadExtractor(
     }
 
     // this is to match mirror domains - like example.com, example.net
-    for (index in extractorApis.lastIndex downTo 0) {
-        val extractor = extractorApis[index]
+    for (index in snapshot.lastIndex downTo 0) {
+        val extractor = snapshot[index]
         if (FuzzySearch.partialRatio(
-                extractor.mainUrl,
-                currentUrl
+                extractor.mainUrl.lowercase(),
+                currentUrl.lowercase()
             ) > 80
         ) {
             try {
@@ -603,7 +604,7 @@ suspend fun loadExtractor(
     return false
 }
 
-val extractorApis: MutableList<ExtractorApi> = arrayListOf(
+val extractorApis: MutableList<ExtractorApi> = java.util.Collections.synchronizedList(arrayListOf(
     //AllProvider(),
     Mp4Upload(),
     StreamTape(),
@@ -969,14 +970,15 @@ val extractorApis: MutableList<ExtractorApi> = arrayListOf(
     VidChampions(),
     Antarcticadocs(),
     Nameitweb(),
-)
+))
 
 
 fun getExtractorApiFromName(name: String): ExtractorApi {
-    for (api in extractorApis) {
+    val snapshot = synchronized(extractorApis) { extractorApis.toList() }
+    for (api in snapshot) {
         if (api.name == name) return api
     }
-    return extractorApis[0]
+    return snapshot[0]
 }
 
 fun requireReferer(name: String): Boolean {
@@ -1011,7 +1013,21 @@ suspend fun getPostForm(requestUrl: String, html: String): String? {
     }
     delay(5000) // ye this is needed, wont work with 0 delay
 
-    return null // app.post(...)
+    return try {
+        val response = com.lagradost.cloudstream3.app.post(
+            requestUrl,
+            data = mapOf(
+                "op" to op,
+                "id" to id,
+                "mode" to mode,
+                "hash" to hash
+            ),
+            referer = requestUrl
+        )
+        response.text.takeIf { it.isNotBlank() }
+    } catch (_: Throwable) {
+        null
+    }
 }
 
 fun ExtractorApi.fixUrl(url: String): String {

@@ -149,39 +149,86 @@ class _PlayerControllerState extends State<PlayerController> {
     _audioTracksWorker = null;
   }
 
-  void _mergeControllerTracks() {
-    void processTracks(List<v.Track>? tracks, dynamic controllerTracks) {
-      if (tracks == null) return;
-      final existingFiles = tracks
-          .map((t) => t.file?.trim())
-          .whereType<String>()
-          .toSet();
-      final existingLabels = tracks
-          .map((t) => t.label?.trim().toLowerCase())
-          .whereType<String>()
-          .toSet();
-      for (var track in controllerTracks) {
-        if (track.id == 'auto' || track.id == 'no') continue;
-        final idStr = track.id?.toString().trim();
-        if (idStr == null || idStr.isEmpty) continue;
-        final label = track.title != null && track.language != null
-            ? "${track.title} (${track.language})"
-            : track.title ?? track.language ?? "Unknown";
-        if (existingFiles.contains(idStr)) continue;
-        if (existingLabels.contains(label.toLowerCase()) &&
-            existingFiles.any((f) => int.tryParse(f) == null)) {
-          continue;
-        }
-        existingFiles.add(idStr);
-        tracks.add(v.Track(file: idStr, label: label));
-      }
+  final List<v.Track> _manualSubtitles = [];
+  final List<v.Track> _manualAudios = [];
+
+  List<v.Track> _buildMergedTracks(
+    List<v.Track>? baseTracks,
+    List<v.Track> manualTracks,
+    dynamic controllerTracks, {
+    required bool isSubtitle,
+  }) {
+    final result = <v.Track>[];
+    final seenKeys = <String>{};
+    final seenLabels = <String>{};
+
+    void addExternal(v.Track raw) {
+      final cleanUrl = isSubtitle ? v.normalizeSubtitleUrl(raw.file) : raw.file?.trim();
+      if (cleanUrl == null || cleanUrl.isEmpty || cleanUrl.toLowerCase() == 'null') return;
+      final key = v.canonicalSubtitleKey(cleanUrl);
+      if (key.isEmpty || !seenKeys.add(key)) return;
+      final label = isSubtitle
+          ? v.canonicalSubtitleLabel(raw.label)
+          : ((raw.label?.trim().isNotEmpty == true) ? raw.label!.trim() : 'Audio');
+      seenLabels.add(label.toLowerCase());
+      result.add(v.Track(file: cleanUrl, label: label));
     }
 
-    currentQuality.subtitles ??= [];
-    processTracks(currentQuality.subtitles, controller.subtitles);
+    for (final t in (baseTracks ?? const <v.Track>[])) {
+      addExternal(t);
+    }
+    for (final t in manualTracks) {
+      addExternal(t);
+    }
 
-    currentQuality.audios ??= [];
-    processTracks(currentQuality.audios, controller.audios);
+    final activeExtKey = isSubtitle
+        ? v.canonicalSubtitleKey(controller.currentSubtitleUri.value)
+        : '';
+
+    for (final track in controllerTracks) {
+      if (track.id == 'auto' || track.id == 'no') continue;
+      final idStr = track.id?.toString().trim();
+      if (idStr == null || idStr.isEmpty) continue;
+      final idKey = v.canonicalSubtitleKey(idStr);
+      if (seenKeys.contains(idKey)) continue;
+      if (isSubtitle && activeExtKey.isNotEmpty && idKey == activeExtKey) continue;
+
+      final rawTitle = track.title?.toString().trim();
+      final rawLang = track.language?.toString().trim();
+      final rawLabel = (rawTitle != null && rawTitle.isNotEmpty && rawLang != null && rawLang.isNotEmpty && !rawTitle.toLowerCase().contains(rawLang.toLowerCase()))
+          ? '$rawTitle ($rawLang)'
+          : (rawTitle?.isNotEmpty == true ? rawTitle : rawLang);
+      final label = isSubtitle
+          ? v.canonicalSubtitleLabel(rawLabel)
+          : ((rawLabel?.isNotEmpty == true) ? rawLabel! : 'Unknown');
+      final lowerLabel = label.toLowerCase();
+      // Suppress duplicate embedded tracks that share an identical label with an already-listed track.
+      if (int.tryParse(idStr) != null && seenLabels.contains(lowerLabel)) continue;
+
+      seenKeys.add(idKey);
+      seenLabels.add(lowerLabel);
+      result.add(v.Track(file: idStr, label: label));
+    }
+    return result;
+  }
+
+  List<v.Track> _computeMergedSubtitles() => _buildMergedTracks(
+        currentQuality.subtitles,
+        _manualSubtitles,
+        controller.subtitles,
+        isSubtitle: true,
+      );
+
+  List<v.Track> _computeMergedAudios() => _buildMergedTracks(
+        currentQuality.audios,
+        _manualAudios,
+        controller.audios,
+        isSubtitle: false,
+      );
+
+  void _mergeControllerTracks() {
+    // Non-mutating: tracks are computed cleanly on demand so episode.servers
+    // and _videoCache are never polluted with player-local embedded track IDs.
   }
 
   void _attachTrackWorkers() {
@@ -889,13 +936,11 @@ class _PlayerControllerState extends State<PlayerController> {
   void _subtitleDialog() {
     controller.pause();
     widget.player.pauseAutoHide();
-    _mergeControllerTracks();
-
-    final noSubtitles = currentQuality.subtitles?.isEmpty ?? true;
+    final mergedSubs = _computeMergedSubtitles();
 
     final subtitlesDialog = CustomBottomDialog(
       title: "Subtitles",
-      viewList: [_buildSubtitleList(noSubtitles)],
+      viewList: [_buildSubtitleList(mergedSubs)],
       negativeText: "Add Subtitle",
       negativeCallback: () async {
         final pickedFiles = await FilePicker.pickFiles(
@@ -906,10 +951,12 @@ class _PlayerControllerState extends State<PlayerController> {
         if (pickedFiles.isEmpty || pickedFiles.first.path == null) return;
 
         final file = pickedFiles.first;
-        currentQuality.subtitles ??= [];
-        currentQuality.subtitles!.add(
-          v.Track(file: file.path!, label: file.name),
-        );
+        final key = v.canonicalSubtitleKey(file.path);
+        if (!_manualSubtitles.any((t) => v.canonicalSubtitleKey(t.file) == key)) {
+          _manualSubtitles.add(
+            v.Track(file: file.path!, label: file.name),
+          );
+        }
 
         controller.setSubtitle(
           file.path!,
@@ -929,10 +976,10 @@ class _PlayerControllerState extends State<PlayerController> {
   void _audioDialog() {
     controller.pause();
     widget.player.pauseAutoHide();
-    _mergeControllerTracks();
+    final mergedAudios = _computeMergedAudios();
     var audioDialog = CustomBottomDialog(
       title: "Audio",
-      viewList: [_buildAudioList(currentQuality.audios?.isEmpty ?? true)],
+      viewList: [_buildAudioList(mergedAudios)],
       negativeText: "Add Audio",
       negativeCallback: () async {
         final pickedFiles = await FilePicker.pickFiles(
@@ -943,8 +990,10 @@ class _PlayerControllerState extends State<PlayerController> {
         if (pickedFiles.isEmpty || pickedFiles.first.path == null) return;
 
         final file = pickedFiles.first;
-        currentQuality.audios ??= [];
-        currentQuality.audios!.add(v.Track(file: file.path, label: file.name));
+        final key = v.canonicalSubtitleKey(file.path);
+        if (!_manualAudios.any((t) => v.canonicalSubtitleKey(t.file) == key)) {
+          _manualAudios.add(v.Track(file: file.path, label: file.name));
+        }
         await controller.setAudio(
           file.path!,
           file.name,
@@ -960,16 +1009,28 @@ class _PlayerControllerState extends State<PlayerController> {
         .whenComplete(widget.player.resumeAutoHide);
   }
 
-  Widget _buildSubtitleList(bool noSubs) {
-    if (noSubs) {
+  Widget _buildSubtitleList(List<v.Track> tracks) {
+    if (tracks.isEmpty) {
       return const Center(
         heightFactor: 4,
         child: Text("No subtitles available"),
       );
     }
-    final sorted = BaseVideoPlayer.sortSubtitlesForDisplay(
-      currentQuality.subtitles ?? const <v.Track>[],
-    );
+    final sorted = BaseVideoPlayer.sortSubtitlesForDisplay(tracks);
+    final labelCounts = <String, int>{};
+    for (final t in sorted) {
+      final base = (t.label?.trim().isNotEmpty == true) ? t.label!.trim() : 'Subtitle';
+      labelCounts[base] = (labelCounts[base] ?? 0) + 1;
+    }
+    final labelSeen = <String, int>{};
+    final displayLabels = sorted.map((t) {
+      final base = (t.label?.trim().isNotEmpty == true) ? t.label!.trim() : 'Subtitle';
+      if ((labelCounts[base] ?? 0) <= 1) return base;
+      final n = (labelSeen[base] ?? 0) + 1;
+      labelSeen[base] = n;
+      return '$base #$n';
+    }).toList();
+    final activeKey = v.canonicalSubtitleKey(controller.currentSubtitleUri.value);
     final listHeight = (MediaQuery.of(context).size.height * 0.52).clamp(
       180.0,
       420.0,
@@ -980,8 +1041,7 @@ class _PlayerControllerState extends State<PlayerController> {
         itemCount: sorted.length + 1,
         itemBuilder: (context, idx) {
           if (idx == 0) {
-            final isOff = controller.currentSubtitleUri.value == null ||
-                controller.currentSubtitleUri.value!.isEmpty;
+            final isOff = activeKey.isEmpty;
             return Card(
               margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
               shape: RoundedRectangleBorder(
@@ -1022,7 +1082,9 @@ class _PlayerControllerState extends State<PlayerController> {
           }
 
           final sub = sorted[idx - 1];
-          final active = controller.currentSubtitleUri.value == sub.file;
+          final displayLabel = displayLabels[idx - 1];
+          final subKey = v.canonicalSubtitleKey(sub.file);
+          final active = activeKey.isNotEmpty && activeKey == subKey;
           return Card(
             margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
             shape: RoundedRectangleBorder(
@@ -1052,7 +1114,7 @@ class _PlayerControllerState extends State<PlayerController> {
                   children: [
                     Expanded(
                       child: Text(
-                        sub.label ?? "",
+                        displayLabel,
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
@@ -1077,12 +1139,12 @@ class _PlayerControllerState extends State<PlayerController> {
     );
   }
 
-  Widget _buildAudioList(bool audio) {
-    if (audio) {
+  Widget _buildAudioList(List<v.Track> tracks) {
+    if (tracks.isEmpty) {
       return const Center(heightFactor: 4, child: Text("No audio available"));
     } else {
       return Column(
-        children: currentQuality.audios!.map((audio) {
+        children: tracks.map((audio) {
           return Card(
             margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
             shape: RoundedRectangleBorder(
@@ -1260,6 +1322,8 @@ class _PlayerControllerState extends State<PlayerController> {
                     }
                     setState(() {
                       currentQuality = videos[index];
+                      _manualSubtitles.clear();
+                      _manualAudios.clear();
                     });
                     saveCustomData(
                       lastSourceKey,

@@ -115,14 +115,21 @@ open class Rabbitstream : ExtractorApi() {
             ).forEach(callback)
         }
 
-        decryptedSources?.tracks?.map { track ->
-            subtitleCallback.invoke(
-                newSubtitleFile(
-                    track?.label ?: return@map,
-                    track.file ?: return@map
+        decryptedSources?.tracks
+            ?.filter { track ->
+                val kind = track?.kind?.lowercase().orEmpty()
+                (kind.isEmpty() || kind.contains("caption") || kind.contains("subtitle")) &&
+                    !track?.file.isNullOrBlank()
+            }
+            ?.distinctBy { it?.file?.trim()?.trimEnd('/')?.lowercase() }
+            ?.map { track ->
+                subtitleCallback.invoke(
+                    newSubtitleFile(
+                        track?.label?.takeIf { it.isNotBlank() } ?: "Subtitle",
+                        track?.file?.trim() ?: return@map
+                    )
                 )
-            )
-        }
+            }
 
 
     }

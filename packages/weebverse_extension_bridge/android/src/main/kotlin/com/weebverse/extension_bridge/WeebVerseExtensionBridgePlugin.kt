@@ -1035,9 +1035,11 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         val apiName = (call.argument<String>("apiName")
                             ?: (args?.get("apiName") as? String)
                             ?: (args?.get("sourceId") as? String) ?: "").toString()
-                        val url = (call.argument<String>("url")
-                            ?: (args?.get("url") as? String)
-                            ?: (epMap["url"] as? String) ?: "").toString()
+                        val url = listOf(
+                            call.argument<String>("url"),
+                            args?.get("url") as? String,
+                            epMap["url"] as? String,
+                        ).firstOrNull { !it.isNullOrBlank() } ?: ""
                         val sp = call.argument<String>("sourcePlugin")
                             ?: (args?.get("sourcePlugin") as? String)
                             ?: (epMap["sourcePlugin"] as? String)
@@ -1123,9 +1125,10 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         videoStreamJob?.cancel()
         val active = java.util.concurrent.atomic.AtomicBoolean(true)
         currentVideoStreamActive = active
+        currentVideoStreamToken = sessionToken
+        currentVideoStreamUrl = url
+        val seenSubtitleKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         videoStreamJob = scope.launch {
-            currentVideoStreamToken = sessionToken
-            currentVideoStreamUrl = url
             val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             try {
                 if (!ensureBridgeLoaded()) {
@@ -1162,6 +1165,19 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         override fun invoke(proxy: Any?, method: Method?, args: Array<out Any?>?): Any? {
                             if (method?.name == "invoke" && active.get()) {
                                 val video = args?.get(0)
+                                if (video is Map<*, *> && video["_eventType"] == "subtitle") {
+                                    val rawUrl = video["file"]?.toString()?.trim().orEmpty()
+                                    val normKey = rawUrl
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                        .removePrefix("//")
+                                        .substringBefore('#')
+                                        .trimEnd('/')
+                                        .lowercase()
+                                    if (normKey.isEmpty() || normKey == "null" || !seenSubtitleKeys.add(normKey)) {
+                                        return unitInstance
+                                    }
+                                }
                                 pendingVideos.add(video)
                                 if (flushScheduled.compareAndSet(false, true)) {
                                     mainHandler.post(flushRunnable)
@@ -1231,9 +1247,10 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         aniyomiVideoStreamJob?.cancel()
         val active = java.util.concurrent.atomic.AtomicBoolean(true)
         currentAniyomiVideoStreamActive = active
+        currentAniyomiVideoStreamToken = sessionToken
+        currentAniyomiVideoStreamUrl = url
+        val seenSubtitleKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         aniyomiVideoStreamJob = scope.launch {
-            currentAniyomiVideoStreamToken = sessionToken
-            currentAniyomiVideoStreamUrl = url
             val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             try {
                 if (!ensureBridgeLoaded()) {
@@ -1270,6 +1287,19 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                         override fun invoke(proxy: Any?, method: Method?, args: Array<out Any?>?): Any? {
                             if (method?.name == "invoke" && active.get()) {
                                 val video = args?.get(0)
+                                if (video is Map<*, *> && video["_eventType"] == "subtitle") {
+                                    val rawUrl = video["file"]?.toString()?.trim().orEmpty()
+                                    val normKey = rawUrl
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                        .removePrefix("//")
+                                        .substringBefore('#')
+                                        .trimEnd('/')
+                                        .lowercase()
+                                    if (normKey.isEmpty() || normKey == "null" || !seenSubtitleKeys.add(normKey)) {
+                                        return unitInstance
+                                    }
+                                }
                                 pendingVideos.add(video)
                                 if (flushScheduled.compareAndSet(false, true)) {
                                     mainHandler.post(flushRunnable)

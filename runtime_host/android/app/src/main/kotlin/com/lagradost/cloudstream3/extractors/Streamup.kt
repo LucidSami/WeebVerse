@@ -41,11 +41,17 @@ open class Streamup() : ExtractorApi() {
             )
         }
 
-        fileInfo!!.subtitles?.forEach { subtitle ->
-            subtitleCallback.invoke(
-                newSubtitleFile(subtitle.language, subtitle.filePath)
-            )
-        }
+        fileInfo?.subtitles
+            ?.filter { it.filePath.isNotBlank() }
+            ?.distinctBy { it.filePath.trim().trimEnd('/').lowercase() }
+            ?.forEach { subtitle ->
+                subtitleCallback.invoke(
+                    newSubtitleFile(
+                        subtitle.language.ifBlank { "Subtitle" },
+                        subtitle.filePath.trim()
+                    )
+                )
+            }
     }
 
     private data class StreamUpFileInfo(

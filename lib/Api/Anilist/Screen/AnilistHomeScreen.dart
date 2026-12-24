@@ -50,9 +50,6 @@ class AnilistHomeScreen extends BaseHomeScreen {
 
   @override
   Future<void> loadAll({bool force = false}) async {
-    if (force) {
-      TrackSyncManager.instance.clearRecentOverrides();
-    }
     // Fast initial restoration of cached list images from disk custom data
     if (listImages.value.isEmpty || listImages.value.any((img) => img == null || img.isEmpty)) {
       final cachedAnimeBanner = loadCustomData<String>("banner_ANIME_url");
@@ -70,6 +67,11 @@ class AnilistHomeScreen extends BaseHomeScreen {
         try {
           final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
           if (decoded.isNotEmpty && decoded.values.any((items) => items.isNotEmpty)) {
+            for (final list in decoded.values) {
+              for (final m in list) {
+                TrackSyncManager.instance.applyToMedia(m);
+              }
+            }
             _setMediaList(decoded);
           }
         } catch (_) {}
@@ -110,6 +112,9 @@ class AnilistHomeScreen extends BaseHomeScreen {
       }
       final res = await Anilist.query!.initHomePage(force: force);
       if (res != null && res.isNotEmpty) {
+        if (force) {
+          TrackSyncManager.instance.clearRecentOverrides();
+        }
         _setMediaList(res);
       } else if (animeContinue.value == null) {
         snackString("AniList API is down or unreachable");

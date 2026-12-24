@@ -4,6 +4,8 @@ import 'dart:math';
 
 import 'package:http_interceptor/http_interceptor.dart';
 
+import '../../../Models/Video.dart'
+    show canonicalSubtitleKey, canonicalSubtitleLabel, normalizeSubtitleUrl;
 import '../../../NetworkClient.dart';
 import '../Eval/dart/model/video.dart';
 
@@ -522,9 +524,18 @@ class QuarkUcExtractor {
         }
       }
 
+      final seenSubs = <String>{};
+      final dedupedSubs = <Track>[];
+      for (final s in subtitles) {
+        final clean = normalizeSubtitleUrl(s.file);
+        final key = canonicalSubtitleKey(clean);
+        if (clean != null && key.isNotEmpty && seenSubs.add(key)) {
+          dedupedSubs.add(Track(file: clean, label: canonicalSubtitleLabel(s.label)));
+        }
+      }
       // 为所有视频添加字幕
       for (var video in videos) {
-        video.subtitles = subtitles;
+        video.subtitles = List<Track>.from(dedupedSubs);
       }
       return videos;
     } catch (_) {

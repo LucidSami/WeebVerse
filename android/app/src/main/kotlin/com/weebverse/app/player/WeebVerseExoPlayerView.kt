@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.view.LayoutInflater
 import android.view.Surface
@@ -22,6 +23,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.StreamKey
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
@@ -37,8 +39,11 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.offline.DashDownloader
+import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.hls.offline.HlsDownloader
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -56,6 +61,7 @@ import io.flutter.plugin.platform.PlatformView
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(UnstableApi::class)
 class WeebVerseExoPlayerView(
@@ -78,8 +84,11 @@ class WeebVerseExoPlayerView(
     private var isDisposed = false
     private var lastAppliedFps: Float = 0f
 
-    // Current media session state for seamless dynamic external track attachment
+    // Current media session state for seamless dynamic external track attachment & isolated disk cache
     private var currentUrl: String? = null
+    @Volatile
+    private var currentSessionId: String? = null
+    private val sessionGeneration = AtomicLong(0L)
     private var currentHeaders: Map<String, String> = emptyMap()
     private var currentMimeType: String? = null
     private var activeExternalSubtitle: MediaItem.SubtitleConfiguration? = null
@@ -170,7 +179,9 @@ class WeebVerseExoPlayerView(
         isDisposed = true
         isPlayerBuffering = false
         mainHandler.removeCallbacks(progressRunnable)
-        stopEpisodePrefetcher()
+        stopEpisodePrefetcher(joinTimeoutMs = 300L)
+        val oldSession = currentSessionId
+        currentSessionId = null
         unregisterNetworkRecoveryCallback()
         resetSurfaceFrameRate()
         exoPlayer?.let { p ->
@@ -184,6 +195,7 @@ class WeebVerseExoPlayerView(
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
         eventSink = null
+        ExoVideoCache.removeSessionAsync(context, oldSession)
         ExoVideoCache.onPlayerDetached()
     }
 
@@ -295,10 +307,16 @@ class WeebVerseExoPlayerView(
     ) {
         enableSeamlessDisplayVrr()
         val previousUrl = currentUrl
-        stopEpisodePrefetcher()
-        if (previousUrl != null && previousUrl != url) {
-            // Evict previous URL asynchronously without stalling the Main Thread.
-            ExoVideoCache.removeUrlAsync(context, previousUrl)
+        val previousSession = currentSessionId
+        stopEpisodePrefetcher(joinTimeoutMs = 250L)
+        if (previousSession != null && (previousUrl != url || previousUrl == null)) {
+            // Evict only the previous episode's session keys (including HLS/DASH segments)
+            ExoVideoCache.removeSessionAsync(context, previousSession)
+            currentSessionId = ExoVideoCache.newSessionId()
+            sessionGeneration.incrementAndGet()
+        } else if (currentSessionId == null) {
+            currentSessionId = ExoVideoCache.newSessionId()
+            sessionGeneration.incrementAndGet()
         }
         prefetchedPercent = 0f
         prefetchAttemptedForCurrentMedia = false
@@ -362,11 +380,11 @@ class WeebVerseExoPlayerView(
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 20_000,   // minBufferMs
-                120_000,  // maxBufferMs
+                90_000,   // maxBufferMs (RAM buffer; aggressive full-episode cache lives on disk)
                 1_500,    // bufferForPlaybackMs
                 2_500,    // bufferForPlaybackAfterRebufferMs
             )
-            .setTargetBufferBytes(134_217_728) // 128 MB RAM cap
+            .setTargetBufferBytes(67_108_864) // 64 MB RAM cap
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(30_000, true)
             .build()
@@ -723,6 +741,7 @@ class WeebVerseExoPlayerView(
         url: String,
         mimeType: String?,
         subs: List<MediaItem.SubtitleConfiguration>,
+        streamKeys: List<StreamKey> = emptyList(),
     ): MediaItem {
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
         if (!mimeType.isNullOrBlank()) {
@@ -730,6 +749,9 @@ class WeebVerseExoPlayerView(
         }
         if (subs.isNotEmpty()) {
             builder.setSubtitleConfigurations(subs)
+        }
+        if (streamKeys.isNotEmpty()) {
+            builder.setStreamKeys(streamKeys)
         }
         return builder.build()
     }
@@ -785,11 +807,18 @@ class WeebVerseExoPlayerView(
         }
     }
 
-    private fun buildCacheDataSourceFactory(headers: Map<String, String>): CacheDataSource.Factory {
-        return CacheDataSource.Factory()
+    private fun buildCacheDataSourceFactory(
+        headers: Map<String, String>,
+        sessionId: String? = currentSessionId,
+    ): CacheDataSource.Factory {
+        val factory = CacheDataSource.Factory()
             .setCache(ExoVideoCache.getInstance(context))
             .setUpstreamDataSourceFactory(buildHttpFactory(false, headers))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        if (!sessionId.isNullOrBlank()) {
+            factory.setCacheKeyFactory(ExoVideoCache.cacheKeyFactory(sessionId))
+        }
+        return factory
     }
 
     private fun buildDataSourceFactory(
@@ -810,23 +839,100 @@ class WeebVerseExoPlayerView(
         return videoGroups.all { it.length <= 1 }
     }
 
+    private fun extractSelectedStreamKeys(player: ExoPlayer): List<StreamKey> {
+        val keys = ArrayList<StreamKey>()
+        val selectedVideo = player.videoFormat
+        val selectedAudio = player.audioFormat
+        when (val manifest = player.currentManifest) {
+            is HlsManifest -> {
+                val mv = manifest.multivariantPlaylist
+                if (mv.variants.isNotEmpty()) {
+                    var bestIdx = 0
+                    if (selectedVideo != null) {
+                        val exact = mv.variants.indexOfFirst {
+                            (selectedVideo.width > 0 && it.format.width == selectedVideo.width && it.format.height == selectedVideo.height &&
+                                (selectedVideo.bitrate <= 0 || it.format.bitrate == selectedVideo.bitrate))
+                        }
+                        val byRes = if (exact >= 0) exact else mv.variants.indexOfFirst {
+                            selectedVideo.height > 0 && it.format.height == selectedVideo.height
+                        }
+                        val byBitrate = if (byRes >= 0) byRes else if (selectedVideo.bitrate > 0) {
+                            mv.variants.indices.minByOrNull { idx ->
+                                kotlin.math.abs(mv.variants[idx].format.bitrate - selectedVideo.bitrate)
+                            } ?: 0
+                        } else 0
+                        bestIdx = byBitrate
+                    }
+                    keys.add(StreamKey(HlsMultivariantPlaylist.GROUP_INDEX_VARIANT, bestIdx))
+                }
+                if (mv.audios.isNotEmpty()) {
+                    val audioIdx = if (selectedAudio != null) {
+                        mv.audios.indexOfFirst {
+                            (!selectedAudio.language.isNullOrBlank() && it.format.language == selectedAudio.language) ||
+                                (!selectedAudio.label.isNullOrBlank() && it.name == selectedAudio.label)
+                        }.takeIf { it >= 0 } ?: 0
+                    } else 0
+                    keys.add(StreamKey(HlsMultivariantPlaylist.GROUP_INDEX_AUDIO, audioIdx))
+                }
+            }
+            is DashManifest -> {
+                for (p in 0 until manifest.periodCount) {
+                    val period = manifest.getPeriod(p)
+                    for (a in period.adaptationSets.indices) {
+                        val set = period.adaptationSets[a]
+                        if (set.type == C.TRACK_TYPE_VIDEO && set.representations.isNotEmpty()) {
+                            val rIdx = if (selectedVideo != null) {
+                                set.representations.indexOfFirst {
+                                    (!selectedVideo.id.isNullOrBlank() && it.format.id == selectedVideo.id) ||
+                                        (selectedVideo.height > 0 && it.format.height == selectedVideo.height)
+                                }.takeIf { it >= 0 } ?: 0
+                            } else 0
+                            keys.add(StreamKey(p, a, rIdx))
+                        } else if (set.type == C.TRACK_TYPE_AUDIO && set.representations.isNotEmpty()) {
+                            val rIdx = if (selectedAudio != null) {
+                                set.representations.indexOfFirst {
+                                    (!selectedAudio.id.isNullOrBlank() && it.format.id == selectedAudio.id) ||
+                                        (!selectedAudio.language.isNullOrBlank() && it.format.language == selectedAudio.language)
+                                }.takeIf { it >= 0 } ?: 0
+                            } else 0
+                            keys.add(StreamKey(p, a, rIdx))
+                        }
+                    }
+                }
+            }
+        }
+        return keys
+    }
+
+    private fun isPowerSaveActive(): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isPowerSaveMode == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun maybeStartDeferredPrefetcher(player: ExoPlayer) {
         if (prefetchAttemptedForCurrentMedia || isDisposed) return
         val url = currentUrl ?: return
+        val sessionId = currentSessionId ?: return
         if (isLocalhostUrl(url)) return
         if (player.playbackState != Player.STATE_READY || !player.isPlaying) return
 
         val aheadMs = player.bufferedPosition - player.currentPosition
-        if (aheadMs < 8_000L) return
+        if (aheadMs < 6_000L) return
 
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: return
-        if ((currentMimeType == MimeTypes.APPLICATION_M3U8 || currentMimeType == MimeTypes.APPLICATION_MPD) &&
-            !isSingleVariantPlaylist(player)
-        ) {
-            // Skip HlsDownloader/DashDownloader on multi-variant master playlists so all resolutions aren't downloaded;
-            // active resolution still benefits from DefaultLoadControl 2-minute buffer + CacheDataSource.
-            prefetchAttemptedForCurrentMedia = true
-            prefetchEligibleForCurrentMedia = false
+        val isSegmentManifest =
+            currentMimeType == MimeTypes.APPLICATION_M3U8 || currentMimeType == MimeTypes.APPLICATION_MPD
+        val streamKeys = if (isSegmentManifest && !isSingleVariantPlaylist(player)) {
+            extractSelectedStreamKeys(player)
+        } else {
+            emptyList()
+        }
+        if (isSegmentManifest && !isSingleVariantPlaylist(player) && streamKeys.isEmpty()) {
+            // Avoid downloading every variant simultaneously if manifest isn't ready yet.
             return
         }
 
@@ -834,147 +940,189 @@ class WeebVerseExoPlayerView(
         prefetchAttemptedForCurrentMedia = true
         prefetchEligibleForCurrentMedia = true
         isLongMediaPrefetch = longMedia
-        startEpisodePrefetcher(url, currentMimeType, currentHeaders, longMedia)
+        startEpisodePrefetcher(url, sessionId, currentMimeType, currentHeaders, longMedia, streamKeys)
     }
 
     private fun startEpisodePrefetcher(
         url: String,
+        sessionId: String,
         mimeType: String?,
         headers: Map<String, String>,
         isLongMedia: Boolean = false,
+        streamKeys: List<StreamKey> = emptyList(),
     ) {
-        stopEpisodePrefetcher()
+        stopEpisodePrefetcher(joinTimeoutMs = 200L)
+        val gen = sessionGeneration.get()
         val cancelled = AtomicBoolean(false)
         prefetchCancelled = cancelled
         isRollingPrefetch = false
         rollingCachedEndMs = 0L
+
+        fun shouldStop(): Boolean =
+            cancelled.get() || isDisposed || sessionGeneration.get() != gen || currentSessionId != sessionId
 
         val thread = Thread {
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             } catch (_: Throwable) {}
 
-            val cacheFactory = buildCacheDataSourceFactory(headers)
+            val cacheFactory = buildCacheDataSourceFactory(headers, sessionId)
+            val cache = ExoVideoCache.getInstance(context)
+            val availableDisk = ExoVideoCache.availableBytesForPrefetch(context)
+            val effectiveMaxBytes = minOf(
+                if (isLongMedia) MAX_LONG_STREAM_PREFETCH_BYTES else MAX_PREFETCH_BYTES,
+                availableDisk,
+            )
+            if (effectiveMaxBytes < 16L * 1024L * 1024L) return@Thread
+
             var attempt = 0
-            while (!cancelled.get() && !isDisposed && attempt < 4) {
+            while (!shouldStop() && attempt < 4) {
                 try {
                     val isSegmentManifest =
                         mimeType == MimeTypes.APPLICATION_M3U8 || mimeType == MimeTypes.APPLICATION_MPD
                     if (isSegmentManifest) {
-                        val maxBytes = if (isLongMedia) MAX_LONG_STREAM_PREFETCH_BYTES else MAX_PREFETCH_BYTES
-                        val item = buildMediaItem(url, mimeType, emptyList())
-                        val downloader: Downloader = if (mimeType == MimeTypes.APPLICATION_M3U8) {
-                            HlsDownloader(item, cacheFactory)
-                        } else {
-                            DashDownloader(item, cacheFactory)
-                        }
-                        activeDownloader = downloader
-                        downloader.download { contentLength, bytesDownloaded, percentDownloaded ->
-                            if (cancelled.get() || isDisposed ||
-                                bytesDownloaded >= maxBytes ||
-                                isPlayerBuffering
-                            ) {
-                                cancelled.set(true)
-                                downloader.cancel()
-                                return@download
+                        val item = buildMediaItem(url, mimeType, emptyList(), streamKeys)
+                        var lastDownloadedBytes = 0L
+                        while (!shouldStop()) {
+                            if (isPlayerBuffering) {
+                                try { Thread.sleep(600L) } catch (_: InterruptedException) { break }
+                                continue
                             }
-                            val pct = if (percentDownloaded >= 0f) {
-                                percentDownloaded.coerceIn(0f, 100f)
-                            } else if (contentLength > 0L) {
-                                ((bytesDownloaded * 100f) / contentLength).coerceIn(0f, 100f)
+                            if (lastDownloadedBytes >= effectiveMaxBytes) break
+                            val downloader: Downloader = if (mimeType == MimeTypes.APPLICATION_M3U8) {
+                                HlsDownloader(item, cacheFactory)
                             } else {
-                                prefetchedPercent
+                                DashDownloader(item, cacheFactory)
                             }
-                            prefetchedPercent = pct
-                        }
-                        activeDownloader = null
-                        if (!cancelled.get()) {
+                            activeDownloader = downloader
+                            var pausedForBuffering = false
+                            try {
+                                downloader.download { contentLength, bytesDownloaded, percentDownloaded ->
+                                    lastDownloadedBytes = bytesDownloaded
+                                    if (shouldStop() || bytesDownloaded >= effectiveMaxBytes) {
+                                        try { downloader.cancel() } catch (_: Throwable) {}
+                                        return@download
+                                    }
+                                    if (isPlayerBuffering) {
+                                        pausedForBuffering = true
+                                        try { downloader.cancel() } catch (_: Throwable) {}
+                                        return@download
+                                    }
+                                    if (isPowerSaveActive()) {
+                                        try { Thread.sleep(25L) } catch (_: InterruptedException) {}
+                                    }
+                                    val pct = if (percentDownloaded >= 0f) {
+                                        percentDownloaded.coerceIn(0f, 100f)
+                                    } else if (contentLength > 0L) {
+                                        ((bytesDownloaded * 100f) / contentLength).coerceIn(0f, 100f)
+                                    } else {
+                                        prefetchedPercent
+                                    }
+                                    prefetchedPercent = pct
+                                }
+                            } catch (e: Throwable) {
+                                if (!pausedForBuffering) throw e
+                            } finally {
+                                activeDownloader = null
+                            }
+                            if (shouldStop()) break
+                            if (pausedForBuffering) {
+                                continue
+                            }
                             prefetchedPercent = 100f
-                        }
-                    } else if (!isLongMedia) {
-                        val dataSpec = DataSpec.Builder().setUri(Uri.parse(url)).build()
-                        val dataSource = cacheFactory.createDataSourceForDownloading()
-                        var writer: CacheWriter? = null
-                        writer = CacheWriter(
-                            dataSource,
-                            dataSpec,
-                            ByteArray(64 * 1024),
-                        ) { requestLength, bytesCached, _ ->
-                            if (cancelled.get() || isDisposed ||
-                                bytesCached >= MAX_PREFETCH_BYTES ||
-                                (requestLength > MAX_PREFETCH_BYTES && requestLength != C.LENGTH_UNSET.toLong()) ||
-                                isPlayerBuffering
-                            ) {
-                                cancelled.set(true)
-                                try {
-                                    writer?.cancel()
-                                } catch (_: Throwable) {}
-                                return@CacheWriter
-                            }
-                            if (requestLength > 0L) {
-                                prefetchedPercent =
-                                    ((bytesCached * 100f) / requestLength).coerceIn(0f, 100f)
-                            }
-                        }
-                        activeCacheWriter = writer
-                        writer.cache()
-                        activeCacheWriter = null
-                        if (!cancelled.get()) {
-                            prefetchedPercent = 100f
+                            break
                         }
                     } else {
-                        // Rolling bounded read-ahead prefetcher for long MP4/MKV/WebM streams (movies & 1h shows).
                         val uri = Uri.parse(url)
-                        val cachedLen = ContentMetadata.getContentLength(
-                            ExoVideoCache.getInstance(context).getContentMetadata(url),
-                        )
+                        val sessionKey = ExoVideoCache.sessionCacheKey(sessionId, url)
+                        val cachedLen = ContentMetadata.getContentLength(cache.getContentMetadata(sessionKey))
                         val totalLength = if (cachedLen > 0L) {
                             cachedLen
                         } else {
-                            val probeDs = cacheFactory.createDataSourceForDownloading()
+                            // Lightweight 1-byte Range probe instead of opening an unbounded GET stream.
+                            val probeDs = buildHttpFactory(false, headers).createDataSource()
                             try {
-                                probeDs.open(DataSpec.Builder().setUri(uri).setPosition(0L).build())
+                                probeDs.open(DataSpec.Builder().setUri(uri).setPosition(0L).setLength(1L).build())
+                                val rawHeaders = probeDs.responseHeaders
+                                val contentRange = rawHeaders.entries
+                                    .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+                                    ?.value?.firstOrNull()
+                                val fromRange = contentRange?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                                if (fromRange != null && fromRange > 0L) {
+                                    fromRange
+                                } else {
+                                    rawHeaders.entries
+                                        .firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
+                                        ?.value?.firstOrNull()?.trim()?.toLongOrNull()
+                                        ?: C.LENGTH_UNSET.toLong()
+                                }
+                            } catch (_: Throwable) {
+                                C.LENGTH_UNSET.toLong()
                             } finally {
                                 try { probeDs.close() } catch (_: Throwable) {}
                             }
                         }
-                        if (totalLength == C.LENGTH_UNSET.toLong() || totalLength <= 0L) {
-                            break
-                        }
-                        if (totalLength <= MAX_PREFETCH_BYTES) {
-                            val dataSpec = DataSpec.Builder().setUri(uri).build()
-                            val dataSource = cacheFactory.createDataSourceForDownloading()
-                            var writer: CacheWriter? = null
-                            writer = CacheWriter(
-                                dataSource,
-                                dataSpec,
-                                ByteArray(64 * 1024),
-                            ) { requestLength, bytesCached, _ ->
-                                if (cancelled.get() || isDisposed ||
-                                    bytesCached >= MAX_PREFETCH_BYTES ||
-                                    isPlayerBuffering
-                                ) {
-                                    cancelled.set(true)
-                                    try { writer?.cancel() } catch (_: Throwable) {}
-                                    return@CacheWriter
+
+                        if (!isLongMedia && (totalLength == C.LENGTH_UNSET.toLong() || totalLength <= effectiveMaxBytes)) {
+                            // Aggressive full-episode progressive disk cache until EOF (resumes across transient buffering).
+                            while (!shouldStop()) {
+                                if (isPlayerBuffering) {
+                                    try { Thread.sleep(600L) } catch (_: InterruptedException) { break }
+                                    continue
                                 }
-                                if (requestLength > 0L) {
-                                    prefetchedPercent = ((bytesCached * 100f) / requestLength).coerceIn(0f, 100f)
+                                val dataSpec = DataSpec.Builder().setUri(uri).build()
+                                val dataSource = cacheFactory.createDataSourceForDownloading()
+                                var pausedForBuffering = false
+                                var hitCap = false
+                                var writer: CacheWriter? = null
+                                writer = CacheWriter(
+                                    dataSource,
+                                    dataSpec,
+                                    ByteArray(64 * 1024),
+                                ) { requestLength, bytesCached, _ ->
+                                    if (shouldStop()) {
+                                        try { writer?.cancel() } catch (_: Throwable) {}
+                                        return@CacheWriter
+                                    }
+                                    if (bytesCached >= effectiveMaxBytes) {
+                                        hitCap = true
+                                        try { writer?.cancel() } catch (_: Throwable) {}
+                                        return@CacheWriter
+                                    }
+                                    if (isPlayerBuffering) {
+                                        pausedForBuffering = true
+                                        try { writer?.cancel() } catch (_: Throwable) {}
+                                        return@CacheWriter
+                                    }
+                                    if (isPowerSaveActive()) {
+                                        try { Thread.sleep(20L) } catch (_: InterruptedException) {}
+                                    }
+                                    if (requestLength > 0L) {
+                                        val contiguous = cache.getCachedLength(sessionKey, 0L, requestLength)
+                                        prefetchedPercent = ((contiguous * 100f) / requestLength).coerceIn(0f, 100f)
+                                    }
                                 }
-                            }
-                            activeCacheWriter = writer
-                            writer.cache()
-                            activeCacheWriter = null
-                            if (!cancelled.get()) {
+                                activeCacheWriter = writer
+                                try {
+                                    writer.cache()
+                                } catch (e: Throwable) {
+                                    if (!pausedForBuffering && !hitCap) throw e
+                                } finally {
+                                    activeCacheWriter = null
+                                }
+                                if (shouldStop() || hitCap) break
+                                if (pausedForBuffering) continue
                                 prefetchedPercent = 100f
+                                break
                             }
-                        } else {
+                        } else if (totalLength > 0L) {
+                            // Aggressive rolling chunked prefetcher for long movies or >1.5 GB files.
                             isRollingPrefetch = true
                             val dataSource = cacheFactory.createDataSourceForDownloading()
                             var windowStart = 0L
-                            while (!cancelled.get() && !isDisposed && windowStart < totalLength) {
+                            while (!shouldStop() && windowStart < totalLength) {
                                 if (isPlayerBuffering) {
-                                    try { Thread.sleep(1500L) } catch (_: InterruptedException) { break }
+                                    try { Thread.sleep(800L) } catch (_: InterruptedException) { break }
                                     continue
                                 }
                                 val durMs = currentDurationMs.coerceAtLeast(1L)
@@ -988,7 +1136,7 @@ class WeebVerseExoPlayerView(
                                     windowStart = estByte
                                 }
                                 if (windowStart >= estByte + ROLLING_AHEAD_BYTES) {
-                                    try { Thread.sleep(1500L) } catch (_: InterruptedException) { break }
+                                    try { Thread.sleep(1000L) } catch (_: InterruptedException) { break }
                                     continue
                                 }
 
@@ -1007,7 +1155,7 @@ class WeebVerseExoPlayerView(
                                     spec,
                                     ByteArray(64 * 1024),
                                 ) { _, bytesCached, _ ->
-                                    if (cancelled.get() || isDisposed) {
+                                    if (shouldStop()) {
                                         try { writer?.cancel() } catch (_: Throwable) {}
                                         return@CacheWriter
                                     }
@@ -1015,6 +1163,9 @@ class WeebVerseExoPlayerView(
                                         pausedForBuffering = true
                                         try { writer?.cancel() } catch (_: Throwable) {}
                                         return@CacheWriter
+                                    }
+                                    if (isPowerSaveActive()) {
+                                        try { Thread.sleep(20L) } catch (_: InterruptedException) {}
                                     }
                                     val contiguousEnd = (chunkStart + bytesCached).coerceAtMost(totalLength)
                                     rollingCachedEndMs = ((contiguousEnd.toDouble() / totalLength) * durMs)
@@ -1028,7 +1179,7 @@ class WeebVerseExoPlayerView(
                                 } finally {
                                     activeCacheWriter = null
                                 }
-                                if (cancelled.get() || isDisposed) break
+                                if (shouldStop()) break
                                 if (pausedForBuffering) continue
                                 windowStart += chunkLen
                                 rollingCachedEndMs = ((windowStart.toDouble() / totalLength) * durMs)
@@ -1042,7 +1193,7 @@ class WeebVerseExoPlayerView(
                 } catch (_: Throwable) {
                     activeDownloader = null
                     activeCacheWriter = null
-                    if (cancelled.get() || isDisposed) break
+                    if (shouldStop()) break
                     attempt++
                     val shift = (attempt - 1).coerceIn(0, 3)
                     val backoffMs = (1000L shl shift).coerceAtMost(8000L)
@@ -1060,7 +1211,7 @@ class WeebVerseExoPlayerView(
         thread.start()
     }
 
-    private fun stopEpisodePrefetcher() {
+    private fun stopEpisodePrefetcher(joinTimeoutMs: Long = 0L) {
         prefetchCancelled.set(true)
         try {
             activeDownloader?.cancel()
@@ -1070,10 +1221,16 @@ class WeebVerseExoPlayerView(
             activeCacheWriter?.cancel()
         } catch (_: Throwable) {}
         activeCacheWriter = null
-        try {
-            prefetchThread?.interrupt()
-        } catch (_: Throwable) {}
+        val t = prefetchThread
         prefetchThread = null
+        if (t != null) {
+            try {
+                t.interrupt()
+                if (joinTimeoutMs > 0L && t !== Thread.currentThread()) {
+                    t.join(joinTimeoutMs)
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun registerNetworkRecoveryCallback() {
@@ -1099,7 +1256,26 @@ class WeebVerseExoPlayerView(
                             prefetchedPercent < 99.9f &&
                             (prefetchThread == null || prefetchThread?.isAlive != true)
                         ) {
-                            startEpisodePrefetcher(url, currentMimeType, currentHeaders, isLongMediaPrefetch)
+                            val sessionId = currentSessionId ?: return@post
+                            val isSegmentManifest =
+                                currentMimeType == MimeTypes.APPLICATION_M3U8 ||
+                                    currentMimeType == MimeTypes.APPLICATION_MPD
+                            val streamKeys = if (player != null && isSegmentManifest && !isSingleVariantPlaylist(player)) {
+                                extractSelectedStreamKeys(player)
+                            } else {
+                                emptyList()
+                            }
+                            if (isSegmentManifest && (player == null || (!isSingleVariantPlaylist(player) && streamKeys.isEmpty()))) {
+                                return@post
+                            }
+                            startEpisodePrefetcher(
+                                url,
+                                sessionId,
+                                currentMimeType,
+                                currentHeaders,
+                                isLongMediaPrefetch,
+                                streamKeys,
+                            )
                         }
                     }
                 }
@@ -1324,7 +1500,10 @@ class WeebVerseExoPlayerView(
         val diskBufferedMs = if (isRollingPrefetch) {
             val endMs = rollingCachedEndMs
             if (endMs >= posMs) endMs else 0L
-        } else if (duration > 0L && prefetchedPercent > 0f) {
+        } else if (duration > 0L && prefetchedPercent > 0f &&
+            currentMimeType != MimeTypes.APPLICATION_M3U8 &&
+            currentMimeType != MimeTypes.APPLICATION_MPD
+        ) {
             (duration * (prefetchedPercent / 100f)).toLong().coerceAtMost(duration)
         } else {
             0L
@@ -1371,13 +1550,17 @@ class WeebVerseExoPlayerView(
         var subCounter = 1
         var audioCounter = 1
         val activeExtId = activeExternalSubtitle?.id
+        val activeExtUriNorm = activeExternalSubtitleUri?.trim()?.substringBefore('#')?.lowercase()
         tracks.groups.forEach { group ->
             val mediaTrackGroup = group.mediaTrackGroup
             for (i in 0 until group.length) {
                 val format = group.getTrackFormat(i)
                 when (group.type) {
                     C.TRACK_TYPE_TEXT -> {
-                        if (!activeExtId.isNullOrBlank() && format.id == activeExtId) {
+                        val fmtIdNorm = format.id?.trim()?.substringBefore('#')?.lowercase()
+                        if ((!activeExtId.isNullOrBlank() && format.id == activeExtId) ||
+                            (!activeExtUriNorm.isNullOrBlank() && fmtIdNorm == activeExtUriNorm)
+                        ) {
                             continue
                         }
                         val id = (subCounter++).toString()
@@ -1480,11 +1663,11 @@ class WeebVerseExoPlayerView(
     }
 
     companion object {
-        private const val MAX_PREFETCH_DURATION_MS = 2_700_000L // 45 min
-        private const val MAX_PREFETCH_BYTES = 512L * 1024L * 1024L // 512 MB
-        private const val MAX_LONG_STREAM_PREFETCH_BYTES = 256L * 1024L * 1024L // 256 MB
+        private const val MAX_PREFETCH_DURATION_MS = 3_600_000L // 60 min (full-episode disk cache)
+        private const val MAX_PREFETCH_BYTES = 1_536L * 1024L * 1024L // 1.5 GB (bounded by free disk)
+        private const val MAX_LONG_STREAM_PREFETCH_BYTES = 1_024L * 1024L * 1024L // 1 GB cap for >60 min HLS/DASH
         private const val ROLLING_CHUNK_BYTES = 16L * 1024L * 1024L // 16 MB
-        private const val ROLLING_AHEAD_BYTES = 160L * 1024L * 1024L // 160 MB
+        private const val ROLLING_AHEAD_BYTES = 384L * 1024L * 1024L // 384 MB aggressive lookahead
 
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

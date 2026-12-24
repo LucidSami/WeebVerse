@@ -60,6 +60,26 @@ class ApiCacheManager {
     return null;
   }
 
+  /// Returns the remaining TTL for [key] if a valid unexpired entry exists.
+  Duration? remainingTtl(String key) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final memEntry = _memoryCache[key];
+    if (memEntry != null && !memEntry.isExpired) {
+      final rem = memEntry.expiryTime - now;
+      return rem > 0 ? Duration(milliseconds: rem) : null;
+    }
+    try {
+      final jsonStr = loadCustomData<String>('api_cache_$key');
+      if (jsonStr != null && jsonStr.isNotEmpty) {
+        final decoded = jsonDecode(jsonStr);
+        final expiry = decoded['expiry'] as int? ?? 0;
+        final rem = expiry - now;
+        return rem > 0 ? Duration(milliseconds: rem) : null;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Stores data in both memory and persistent disk with the given TTL.
   void set(String key, dynamic data, {Duration ttl = const Duration(minutes: 15)}) {
     if (data == null) return;

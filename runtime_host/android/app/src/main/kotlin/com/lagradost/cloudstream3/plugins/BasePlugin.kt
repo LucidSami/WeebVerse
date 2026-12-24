@@ -37,7 +37,15 @@ abstract class BasePlugin {
     fun registerExtractorAPI(element: ExtractorApi) {
         Log.i(PLUGIN_TAG, "Adding ${element.name} (${element.mainUrl}) ExtractorApi")
         element.sourcePlugin = this.filename
-        extractorApis.add(element)
+        synchronized(extractorApis) {
+            extractorApis.removeAll { existing ->
+                existing === element ||
+                    (existing.sourcePlugin == element.sourcePlugin &&
+                        existing.mainUrl.equals(element.mainUrl, ignoreCase = true) &&
+                        existing.name.equals(element.name, ignoreCase = true))
+            }
+            extractorApis.add(element)
+        }
     }
 
     /**

@@ -4,7 +4,7 @@ description: "WeebVerse — Watch Anime, Read Manga & Light Novels"
 publish_to: 'none'
 
 # Application version and build number
-version: 1.0.0+1
+version: 1.1.0+2
 
 # Dart SDK constraints
 environment:
@@ -221,7 +221,7 @@ inno_bundle:
   id: 609d9fb9-ac99-533b-a5b5-f277afa99b68
   publisher: WeebVerse
   name: WeebVerse
-  version: 1.0.0
+  version: 1.1.0
   description: WeebVerse
   admin: auto
   languages:

@@ -239,11 +239,17 @@ class AniyomiExtensionApi : ExtensionApi, ExtensionBridgeApi {
         }
 
         val result = media(sourceId, isAnime).getVideoList(ep).map {
-            mapOf("title" to it.videoTitle, "url" to it.videoUrl, "quality" to it.resolution, "headers" to it.headers?.toMap(), "subtitles" to it.subtitleTracks.map { t ->
-                mapOf("file" to t.url, "label" to t.lang)
-            }, "audios" to it.audioTracks.map { t ->
-                mapOf("file" to t.url, "label" to t.lang)
-            }, "timestamps" to it.timestamps.map { t ->
+            mapOf("title" to it.videoTitle, "url" to it.videoUrl, "quality" to it.resolution, "headers" to it.headers?.toMap(), "subtitles" to it.subtitleTracks
+                .filter { t -> t.url.isNotBlank() && !t.url.trim().equals("null", true) }
+                .distinctBy { t -> t.url.trim().substringBefore('#').trimEnd('/').lowercase() }
+                .map { t ->
+                    mapOf("file" to t.url.trim(), "label" to t.lang.trim().ifBlank { "Subtitle" })
+                }, "audios" to it.audioTracks
+                .filter { t -> t.url.isNotBlank() && !t.url.trim().equals("null", true) }
+                .distinctBy { t -> t.url.trim().substringBefore('#').trimEnd('/').lowercase() }
+                .map { t ->
+                    mapOf("file" to t.url.trim(), "label" to t.lang.trim().ifBlank { "Audio" })
+                }, "timestamps" to it.timestamps.map { t ->
                 mapOf(
                     "name" to t.name, "startTime" to t.start, "endTime" to t.end
                 )

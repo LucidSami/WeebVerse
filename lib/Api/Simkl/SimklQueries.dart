@@ -241,6 +241,9 @@ class SimklQueries implements Queries {
             highestSeason ??= nextSeason;
             if (nextEp > 1) {
               userProgress = nextEp - 1;
+            } else if (nextSeason > 1 && nextEp == 1) {
+              highestSeason = nextSeason;
+              userProgress = 0;
             }
           }
         }
@@ -633,7 +636,13 @@ class SimklQueries implements Queries {
       final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(homePageCacheKey);
       if (cached != null) {
         try {
-          return MediaMapWrapper.fromJson(cached).mediaMap;
+          final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
+          for (final list in decoded.values) {
+            for (final m in list) {
+              SimklSyncManager.instance.applyToMedia(m);
+            }
+          }
+          return decoded;
         } catch (_) {}
       }
     }
@@ -647,31 +656,80 @@ class SimklQueries implements Queries {
       'trendingSeries': [],
     };
 
+    var moviesListOk = Simkl.token.value.isEmpty;
+    var showsListOk = Simkl.token.value.isEmpty;
+    var trendingMoviesOk = false;
+    var trendingSeriesOk = false;
+
     try {
       final futures = <Future<void>>[
         _getJson('/movies/trending/week?extended=overview&limit=20&client_id=${SimklStrings.clientId}')
-            .then((d) => result['trendingMovies'] = _parseList(d, forceSimklType: 'movies'))
-            .catchError((_) => <Media>[]),
+            .then((d) {
+              final list = _parseList(d, forceSimklType: 'movies');
+              for (final m in list) {
+                SimklSyncManager.instance.applyToMedia(m);
+              }
+              result['trendingMovies'] = list;
+              trendingMoviesOk = list.isNotEmpty;
+            })
+            .catchError((_) {}),
         _getJson('/tv/trending/week?extended=overview&limit=20&client_id=${SimklStrings.clientId}')
-            .then((d) => result['trendingSeries'] = _parseList(d, forceSimklType: 'shows'))
-            .catchError((_) => <Media>[]),
+            .then((d) {
+              final list = _parseList(d, forceSimklType: 'shows');
+              for (final m in list) {
+                SimklSyncManager.instance.applyToMedia(m);
+              }
+              result['trendingSeries'] = list;
+              trendingSeriesOk = list.isNotEmpty;
+            })
+            .catchError((_) {}),
         if (Simkl.token.value.isNotEmpty) ...[
           getMediaLists(anime: true, userId: Simkl.userid ?? 0, force: force).then((lists) {
             result['watchingMovies'] = lists['CURRENT'] ?? const [];
             result['plannedMovies'] = lists['PLANNING'] ?? const [];
+            moviesListOk = true;
           }).catchError((_) {}),
           getMediaLists(anime: false, userId: Simkl.userid ?? 0, force: force).then((lists) {
             result['watchingSeries'] = lists['CURRENT'] ?? const [];
             result['plannedSeries'] = lists['PLANNING'] ?? const [];
+            showsListOk = true;
           }).catchError((_) {}),
         ],
       ];
       await Future.wait(futures);
-      ApiCacheManager.instance.set(
-        homePageCacheKey,
-        MediaMapWrapper(mediaMap: result).toJson(),
-        ttl: const Duration(minutes: 5),
-      );
+      if (moviesListOk && showsListOk && (trendingMoviesOk || trendingSeriesOk)) {
+        ApiCacheManager.instance.set(
+          homePageCacheKey,
+          MediaMapWrapper(mediaMap: result).toJson(),
+          ttl: const Duration(minutes: 5),
+        );
+      } else {
+        final prevCached = ApiCacheManager.instance.get<Map<String, dynamic>>(homePageCacheKey);
+        if (prevCached != null) {
+          try {
+            final prev = MediaMapWrapper.fromJson(prevCached).mediaMap;
+            if (!moviesListOk) {
+              result['watchingMovies'] = prev['watchingMovies'] ?? result['watchingMovies']!;
+              result['plannedMovies'] = prev['plannedMovies'] ?? result['plannedMovies']!;
+            }
+            if (!showsListOk) {
+              result['watchingSeries'] = prev['watchingSeries'] ?? result['watchingSeries']!;
+              result['plannedSeries'] = prev['plannedSeries'] ?? result['plannedSeries']!;
+            }
+            if (!trendingMoviesOk) {
+              result['trendingMovies'] = prev['trendingMovies'] ?? result['trendingMovies']!;
+            }
+            if (!trendingSeriesOk) {
+              result['trendingSeries'] = prev['trendingSeries'] ?? result['trendingSeries']!;
+            }
+            for (final list in result.values) {
+              for (final m in list) {
+                SimklSyncManager.instance.applyToMedia(m);
+              }
+            }
+          } catch (_) {}
+        }
+      }
     } catch (e) {
       debugPrint('Simkl initHomePage error: $e');
     }
@@ -691,7 +749,13 @@ class SimklQueries implements Queries {
       final cached = ApiCacheManager.instance.get<Map<String, dynamic>>(cacheKey);
       if (cached != null) {
         try {
-          return MediaMapWrapper.fromJson(cached).mediaMap;
+          final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
+          for (final list in decoded.values) {
+            for (final m in list) {
+              SimklSyncManager.instance.applyToMedia(m);
+            }
+          }
+          return decoded;
         } catch (_) {}
       }
     }
@@ -733,9 +797,12 @@ class SimklQueries implements Queries {
           MediaMapWrapper(mediaMap: grouped).toJson(),
           ttl: const Duration(minutes: 5),
         );
+      } else {
+        throw StateError('Simkl getMediaLists returned empty/non-map response');
       }
     } catch (e) {
       debugPrint('Simkl getMediaLists ($typeKey) error: $e');
+      rethrow;
     }
     return grouped;
   }

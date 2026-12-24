@@ -52,11 +52,22 @@ object APIHolder {
         }
     }
 
+    fun getApiFromUrlNull(url: String?): MainAPI? {
+        if (url.isNullOrBlank()) return null
+        return synchronized(apis) {
+            apis.firstOrNull { api ->
+                api.mainUrl.isNotBlank() &&
+                    url.startsWith(api.mainUrl.trimEnd('/'), ignoreCase = true)
+            }
+        }
+    }
+
     fun getApiFromName(apiName: String?): MainAPI {
         return getApiFromNameNull(apiName) ?: apis.firstOrNull() ?: throw IllegalStateException("No API found for name: $apiName")
     }
 
-    suspend fun getCaptchaToken(url: String, key: String, referer: String? = null): String? = null
+    suspend fun getCaptchaToken(url: String, key: String, referer: String? = null): String? =
+        com.lagradost.cloudstream3.getCaptchaToken(url, key, referer)
     
     val unixTime: Long
         get() = System.currentTimeMillis() / 1000L
@@ -228,7 +239,7 @@ class WebViewResolver(
     private val delegate = com.lagradost.cloudstream3.network.WebViewResolver(
         interceptUrl = interceptUrl,
         additionalUrls = additionalUrls,
-        userAgent = userAgent ?: USER_AGENT,
+        userAgent = userAgent,
         useOkhttp = useOkhttp,
         script = script,
         scriptCallback = scriptCallback,
@@ -243,7 +254,8 @@ class WebViewResolver(
             }
         val DEFAULT_TIMEOUT = 60_000L
         @kotlin.jvm.JvmName("getWebViewUserAgent1")
-        fun getWebViewUserAgent(): String? = webViewUserAgent
+        fun getWebViewUserAgent(): String? =
+            com.lagradost.cloudstream3.network.WebViewResolver.getWebViewUserAgent()
     }
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
@@ -277,4 +289,48 @@ class WebViewResolver(
     }
 }
 
-fun getCaptchaToken(url: String, key: String, referer: String? = null): String? = null
+suspend fun getCaptchaToken(url: String, key: String, referer: String? = null): String? {
+    return try {
+        val parsed = java.net.URI(url)
+        val scheme = parsed.scheme ?: "https"
+        val host = parsed.host ?: return null
+        val domain = android.util.Base64.encodeToString(
+            "$scheme://$host:443".toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        ).replace("\n", "").replace("=", ".")
+
+        val vToken = app.get(
+            "https://www.google.com/recaptcha/api.js?render=$key",
+            referer = referer,
+            cacheTime = 0
+        ).text
+            .substringAfter("releases/")
+            .substringBefore("/")
+        val recapToken = app.get(
+            "https://www.google.com/recaptcha/api2/anchor?ar=1&hl=en&size=invisible&cb=cs3&k=$key&co=$domain&v=$vToken"
+        ).document
+            .selectFirst("#recaptcha-token")?.attr("value")
+        if (!recapToken.isNullOrBlank()) {
+            app.post(
+                "https://www.google.com/recaptcha/api2/reload?k=$key",
+                data = mapOf(
+                    "v" to vToken,
+                    "k" to key,
+                    "c" to recapToken,
+                    "co" to domain,
+                    "sa" to "",
+                    "reason" to "q"
+                ),
+                cacheTime = 0
+            ).text
+                .substringAfter("rresp\",\"")
+                .substringBefore("\"")
+                .takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+    } catch (e: Throwable) {
+        logError(e)
+        null
+    }
+}

@@ -14,9 +14,11 @@ open class GenericM3U8 : ExtractorApi() {
 
     override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink> {
         val response = app.get(
-            url //, interceptor = WebViewResolver(
-                // Regex("""master\.m3u8""")
-            // )
+            url,
+            referer = referer,
+            interceptor = WebViewResolver(
+                Regex("""master\.m3u8""")
+            )
         )
         val sources = mutableListOf<ExtractorLink>()
         if (response.url.contains("m3u8"))

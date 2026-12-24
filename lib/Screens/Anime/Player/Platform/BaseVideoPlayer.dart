@@ -61,18 +61,37 @@ abstract class BaseVideoPlayer extends GetxController {
     }
   }
 
+  static final RegExp _engWordRegex = RegExp(
+    r'(?:^|[^a-z])(english|eng|en(?:[-_](?:us|gb|au|ca|nz|ie|in|ph|sg))?)(?:$|[^a-z])',
+  );
+
+  /// Word-boundary English detector shared by ExoPlayer, MPV, and subtitle sorting
+  /// so non-English tracks like "Bengali", "Avengers", or "Challenge" never false-match.
+  static bool isEnglishSubtitleMeta({
+    String? label,
+    String? lang,
+    String? uri,
+  }) {
+    final l = (label ?? '').toLowerCase().trim();
+    final lg = (lang ?? '').toLowerCase().trim();
+    if (_engWordRegex.hasMatch(l) || _engWordRegex.hasMatch(lg)) {
+      return true;
+    }
+    final rawUri = (uri ?? '').toLowerCase().trim();
+    if (rawUri.isEmpty) return false;
+    final pathOnly = rawUri.split('#').first.split('?').first;
+    final fileName = pathOnly.contains('/') ? pathOnly.substring(pathOnly.lastIndexOf('/') + 1) : pathOnly;
+    return RegExp(
+      r'(?:^|[._\-/])(english|eng|en)(?:[._\-]?(?:cc|sdh|forced|hi|us|gb))?\.(?:vtt|srt|ass|ssa|ttml|sub|sbv)$',
+    ).hasMatch(fileName);
+  }
+
   static bool isEnglishTrack(v.Track? element) {
     if (element == null) return false;
-    final label = (element.label ?? '').toLowerCase().trim();
-    final file = (element.file ?? '').toLowerCase().trim();
-    return label.contains('english') ||
-        RegExp(r'\b(eng|en)\b').hasMatch(label) ||
-        file.contains('english') ||
-        file.contains('eng') ||
-        file.endsWith('.en.vtt') ||
-        file.endsWith('.eng.vtt') ||
-        file.endsWith('.en.srt') ||
-        file.endsWith('.eng.srt');
+    return isEnglishSubtitleMeta(
+      label: element.label,
+      uri: element.file,
+    );
   }
 
   static bool _isExternalTrack(v.Track t) {
@@ -166,9 +185,19 @@ abstract class BaseVideoPlayer extends GetxController {
   }
 
   bool isTorrServerStreamUrl(String url) {
-    return url.contains(':8090/stream') ||
-        url.contains(':41001/stream') ||
-        url.contains('/stream/');
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    final isLocalHost = host == '127.0.0.1' ||
+        host == 'localhost' ||
+        host == '::1' ||
+        host == '0.0.0.0';
+    if (!isLocalHost) return false;
+    final path = uri.path.toLowerCase();
+    return uri.port == 8090 ||
+        uri.port == 41001 ||
+        path == '/stream' ||
+        path.startsWith('/stream/');
   }
 
   Future<String> resolvePlaybackUrl(

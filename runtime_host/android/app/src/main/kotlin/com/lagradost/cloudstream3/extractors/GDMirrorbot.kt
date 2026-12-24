@@ -62,6 +62,7 @@ open class GDMirrorbot : ExtractorApi() {
             Pair(sidValue, hostUrl)
         }
 
+        if (host.isNullOrBlank()) return
         val postData = mapOf("sid" to sid)
         val responseText = app.post("$host/embedhelper.php", data = postData).text
 

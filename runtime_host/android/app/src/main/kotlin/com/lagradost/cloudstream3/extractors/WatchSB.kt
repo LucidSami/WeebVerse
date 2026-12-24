@@ -13,9 +13,11 @@ open class WatchSB : ExtractorApi() {
 
     override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink> {
         val response = app.get(
-            url //, interceptor = WebViewResolver(
-                // Regex("""master\.m3u8""")
-            // )
+            url,
+            referer = referer,
+            interceptor = WebViewResolver(
+                Regex("""master\.m3u8""")
+            )
         )
 
         return generateM3u8(name, response.url, url, headers = response.headers.toMap())

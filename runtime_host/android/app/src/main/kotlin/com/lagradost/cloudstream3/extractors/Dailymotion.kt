@@ -45,14 +45,20 @@ open class Dailymotion : ExtractorApi() {
             }
         }
 
+        val seenSubKeys = HashSet<String>()
         meta.subtitles?.data?.forEach { (_, subData) ->
-            subData.urls.forEach { subUrl ->
-                subtitleCallback(
-                    newSubtitleFile(
-                        subData.label,
-                        subUrl
+            val bestUrl = subData.urls.firstOrNull { it.endsWith(".vtt", true) || it.contains(".vtt?") }
+                ?: subData.urls.firstOrNull { it.isNotBlank() }
+            if (!bestUrl.isNullOrBlank()) {
+                val key = bestUrl.trim().trimEnd('/').lowercase()
+                if (seenSubKeys.add(key)) {
+                    subtitleCallback(
+                        newSubtitleFile(
+                            subData.label.ifBlank { "Subtitle" },
+                            bestUrl.trim()
+                        )
                     )
-                )
+                }
             }
         }
     }

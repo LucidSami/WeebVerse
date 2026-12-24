@@ -256,42 +256,27 @@ int _extractResolutionScore(Video v) {
 }
 
 void _mergeSubtitlesAcrossVideos(List<Video> videos) {
-  final allSubtitles = <Track>[];
-  final seenFiles = <String>{};
-
+  // Group by sibling prefix (e.g. "[DUB]" vs "[SUB]") so unrelated sibling
+  // tracks don't bleed subtitles across one another.
+  final groups = <String, List<Video>>{};
   for (final video in videos) {
-    if (video.subtitles != null && video.subtitles!.isNotEmpty) {
-      for (final sub in video.subtitles!) {
-        final file = sub.file?.trim();
-        if (file != null && file.isNotEmpty && seenFiles.add(file)) {
-          allSubtitles.add(
-            Track(
-              label: (sub.label?.trim().isNotEmpty == true)
-                  ? sub.label!.trim()
-                  : 'Subtitle',
-              file: file,
-            ),
-          );
-        }
-      }
-    }
+    final title = video.title?.trim() ?? '';
+    final match = RegExp(r'^\[([^\]]+)\]').firstMatch(title);
+    final groupKey = match != null ? match.group(1)!.trim().toLowerCase() : '';
+    groups.putIfAbsent(groupKey, () => []).add(video);
   }
 
-  if (allSubtitles.isEmpty) return;
-
-  for (final video in videos) {
-    final current = List<Track>.from(video.subtitles ?? const <Track>[]);
-    final existingFiles = current
-        .map((t) => t.file?.trim())
-        .whereType<String>()
-        .toSet();
-    for (final extSub in allSubtitles) {
-      final f = extSub.file?.trim();
-      if (f != null && f.isNotEmpty && existingFiles.add(f)) {
-        current.add(extSub);
-      }
+  for (final groupVideos in groups.values) {
+    final allSubtitles = deduplicateTracks(
+      groupVideos.expand((v) => v.subtitles ?? const <Track>[]),
+    );
+    if (allSubtitles.isEmpty) continue;
+    for (final video in groupVideos) {
+      video.subtitles = deduplicateTracks([
+        ...(video.subtitles ?? const <Track>[]),
+        ...allSubtitles,
+      ]);
     }
-    video.subtitles = current;
   }
 }
 
@@ -333,9 +318,9 @@ List<Video> _tagVideosWithGroup(
       '[$cleanGroup] $baseLabel',
       v.url,
       v.quality,
-      headers: v.headers,
-      subtitles: v.subtitles,
-      audios: v.audios,
+      headers: v.headers == null ? null : Map<String, String>.from(v.headers!),
+      subtitles: v.subtitles == null ? null : List<Track>.from(v.subtitles!),
+      audios: v.audios == null ? null : List<Track>.from(v.audios!),
       timeStamps: v.timeStamps,
       extraData: v.extraData,
     );
@@ -356,11 +341,13 @@ Future<List<Video>> _collectVideosForEpisode(
 
   if (supportsStream) {
     final streamed = <Video>[];
+    final streamedByKey = <String, Video>{};
     final completer = Completer<void>();
     Timer? overallTimer;
     Timer? idleTimer;
     StreamSubscription<List<Video>>? sub;
     Object? streamError;
+    bool streamCompleted = false;
 
     void finish() {
       overallTimer?.cancel();
@@ -370,29 +357,39 @@ Future<List<Video>> _collectVideosForEpisode(
       }
     }
 
-    overallTimer = Timer(timeout < const Duration(seconds: 35)
-        ? timeout
-        : const Duration(seconds: 35), finish);
+    overallTimer = Timer(timeout, finish);
 
     try {
       sub = source.methods.getVideoListStream(episode).listen(
         (batch) {
           for (final v in batch) {
             final u = v.url.trim();
-            if (u.isNotEmpty && u.toLowerCase() != 'null') {
+            if (u.isEmpty || u.toLowerCase() == 'null') continue;
+            final key = _videoDedupeKey(v);
+            final existing = streamedByKey[key];
+            if (existing == null) {
+              streamedByKey[key] = v;
               streamed.add(v);
+            } else if (v.subtitles != null && v.subtitles!.isNotEmpty) {
+              existing.subtitles = deduplicateTracks([
+                ...(existing.subtitles ?? const <Track>[]),
+                ...v.subtitles!,
+              ]);
             }
           }
           if (streamed.isNotEmpty) {
             idleTimer?.cancel();
-            idleTimer = Timer(const Duration(seconds: 8), finish);
+            idleTimer = Timer(const Duration(seconds: 15), finish);
           }
         },
         onError: (Object err) {
           streamError ??= err;
           finish();
         },
-        onDone: finish,
+        onDone: () {
+          streamCompleted = true;
+          finish();
+        },
         cancelOnError: false,
       );
 
@@ -415,6 +412,10 @@ Future<List<Video>> _collectVideosForEpisode(
 
     if (streamed.isNotEmpty) {
       return streamed;
+    }
+    // Avoid double-running a full 60s loadLinks when the stream already completed cleanly with 0 links.
+    if (streamCompleted && streamError == null) {
+      return const <Video>[];
     }
   }
 
@@ -456,8 +457,18 @@ Future<List<Video>> getCombinedVideoList(Source source, DEpisode episode) async 
     for (final v in tagged) {
       final cleanUrl = v.url.trim();
       if (cleanUrl.isEmpty || cleanUrl.toLowerCase() == 'null') continue;
-      if (seen.add(_videoDedupeKey(v))) {
+      final key = _videoDedupeKey(v);
+      if (seen.add(key)) {
+        v.subtitles = deduplicateTracks(v.subtitles);
         combinedVideos.add(v);
+      } else if (v.subtitles != null && v.subtitles!.isNotEmpty) {
+        final idx = combinedVideos.indexWhere((e) => _videoDedupeKey(e) == key);
+        if (idx >= 0) {
+          combinedVideos[idx].subtitles = deduplicateTracks([
+            ...(combinedVideos[idx].subtitles ?? const <Track>[]),
+            ...v.subtitles!,
+          ]);
+        }
       }
     }
   }
@@ -736,8 +747,9 @@ String _videoDedupeKey(Video v) {
   final headers = v.headers;
   final headerStr = (headers == null || headers.isEmpty)
       ? ''
-      : (headers.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
-            .map((e) => '${e.key}=${e.value}')
+      : (headers.entries.toList()
+            ..sort((a, b) => a.key.toLowerCase().compareTo(b.key.toLowerCase())))
+            .map((e) => '${e.key.toLowerCase()}=${e.value}')
             .join('&');
   return '${v.url.trim()}|${v.quality.trim()}|$headerStr';
 }
@@ -817,7 +829,7 @@ Stream<List<Video>> _streamVideosForEpisode(
         }
       }
 
-      if (!cancelled && !itemEmitted && itemStreamError == null) {
+      if (!cancelled && !itemEmitted && itemStreamError == null && !supportsStream) {
         try {
           final list = await source.methods
               .getVideoList(item)
@@ -1018,6 +1030,7 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
       if (cleanUrl.isEmpty || cleanUrl.toLowerCase() == 'null') continue;
       final dedupeKey = _videoDedupeKey(v);
       if (_seenKeys.add(dedupeKey)) {
+        v.subtitles = deduplicateTracks(v.subtitles);
         _videos.add(v);
         changed = true;
       } else if (v.subtitles != null && v.subtitles!.isNotEmpty) {
@@ -1026,18 +1039,12 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
         );
         if (existingIdx != -1) {
           final existing = _videos[existingIdx];
-          final merged = List<Track>.from(existing.subtitles ?? const <Track>[]);
-          final existingFiles =
-              merged.map((t) => t.file?.trim()).whereType<String>().toSet();
-          var addedSub = false;
-          for (final s in v.subtitles!) {
-            final f = s.file?.trim();
-            if (f != null && f.isNotEmpty && existingFiles.add(f)) {
-              merged.add(s);
-              addedSub = true;
-            }
-          }
-          if (addedSub) {
+          final beforeLen = existing.subtitles?.length ?? 0;
+          final merged = deduplicateTracks([
+            ...(existing.subtitles ?? const <Track>[]),
+            ...v.subtitles!,
+          ]);
+          if (merged.length != beforeLen) {
             existing.subtitles = merged;
             changed = true;
           }

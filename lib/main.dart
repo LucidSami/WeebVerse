@@ -5,6 +5,7 @@ import 'package:app_links/app_links.dart';
 import 'package:weebverse/Functions/Extensions.dart';
 import 'package:weebverse/Functions/Function.dart';
 import 'package:weebverse/Screens/Anime/Player/MpvConfig.dart';
+import 'package:weebverse/Screens/Anime/Player/VideoCacheManager.dart';
 import 'package:weebverse/Screens/Login/LoginScreen.dart';
 import 'package:weebverse/Screens/Manga/MangaScreen.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
@@ -172,6 +173,7 @@ Future init() async {
   } catch (e) {
     debugPrint('MpvConf.init failed: $e');
   }
+  unawaited(VideoCacheManager().purgeMpvCacheOnStartup());
   MediaService.init();
   TypeFactory.init();
 

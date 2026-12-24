@@ -164,14 +164,18 @@ open class StreamSB : ExtractorApi() {
             headers = headers
         ).forEach(callback)
 
-        mapped.streamData.subs?.map {sub ->
-            subtitleCallback.invoke(
-                newSubtitleFile(
-                    sub.label.toString(),
-                    sub.file ?: return@map null,
+        mapped.streamData.subs
+            ?.filter { !it.file.isNullOrBlank() }
+            ?.distinctBy { it.file?.trim()?.trimEnd('/')?.lowercase() }
+            ?.forEach { sub ->
+                val label = sub.label?.takeIf { l -> l.isNotBlank() && !l.equals("null", true) } ?: "Subtitle"
+                subtitleCallback.invoke(
+                    newSubtitleFile(
+                        label,
+                        sub.file!!.trim(),
+                    )
                 )
-            )
-        }
+            }
     }
 
     private fun encodeId(id: String): String {

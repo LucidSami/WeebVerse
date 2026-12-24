@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:http_interceptor/http_interceptor.dart';
 import 'package:js_packer/js_packer.dart';
 
+import '../../../Models/Video.dart'
+    show canonicalSubtitleKey, canonicalSubtitleLabel, normalizeSubtitleUrl;
 import '../../../NetworkClient.dart';
 import '../Eval/dart/model/video.dart';
 import '../Util/string_extensions.dart';
@@ -50,8 +52,17 @@ class FilemoonExtractor {
             headers: videoHeaders,
           );
           final subList = jsonDecode(subResponse.body) as List;
+          final seenSubs = <String>{};
           for (var item in subList) {
-            subtitleTracks.add(Track(file: item["file"], label: item["label"]));
+            final rawFile = normalizeSubtitleUrl(item["file"]?.toString());
+            final kind = item["kind"]?.toString().toLowerCase() ?? '';
+            if (kind == 'thumbnails' || rawFile == null) continue;
+            final key = canonicalSubtitleKey(rawFile);
+            if (key.isNotEmpty && seenSubs.add(key)) {
+              subtitleTracks.add(
+                Track(file: rawFile, label: canonicalSubtitleLabel(item["label"]?.toString())),
+              );
+            }
           }
         } catch (_) {}
       }
@@ -72,7 +83,7 @@ class FilemoonExtractor {
           "$prefix - $resolution $suffix",
           videoUrl,
           headers: videoHeaders,
-          subtitles: subtitleTracks,
+          subtitles: List<Track>.from(subtitleTracks),
         );
       }).toList();
     } catch (_) {

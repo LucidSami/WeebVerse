@@ -1,3 +1,4 @@
+import java.io.File
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -31,7 +32,7 @@ android {
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
-        versionName = "1.00"
+        versionName = flutter.versionName
     }
 
     signingConfigs {
@@ -44,9 +45,12 @@ android {
             }
 
             keyAlias = keystoreProperties["keyAlias"] as String?
-                    keyPassword = keystoreProperties["keyPassword"] as String?
-                            storeFile = (keystoreProperties["storeFile"] as String?)?.let { file(it) }
-                            storePassword = keystoreProperties["storePassword"] as String?
+            keyPassword = keystoreProperties["keyPassword"] as String?
+            storeFile = (keystoreProperties["storeFile"] as String?)?.let { path ->
+                val f = File(path)
+                if (f.isAbsolute) f else rootProject.file(path)
+            }
+            storePassword = keystoreProperties["storePassword"] as String?
         }
     }
 

@@ -197,12 +197,12 @@ class MangayomiSourceMethods implements SourceMethods {
           u,
           q,
           headers: normalizeHeaders(e.headers),
-          audios: e.audios
-              ?.map((a) => Track(file: a.file, label: a.label))
-              .toList(),
-          subtitles: e.subtitles
-              ?.map((s) => Track(file: s.file, label: s.label))
-              .toList(),
+          audios: deduplicateTracks(
+            e.audios?.map((a) => Track(file: a.file, label: a.label)),
+          ),
+          subtitles: deduplicateTracks(
+            e.subtitles?.map((s) => Track(file: s.file, label: s.label)),
+          ),
         );
       }).toList();
     } catch (e, st) {

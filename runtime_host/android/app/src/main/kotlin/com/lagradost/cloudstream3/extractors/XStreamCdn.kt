@@ -135,14 +135,20 @@ open class XStreamCdn : ExtractorApi() {
                 }
             }
 
-            val userData = sources?.player?.poster_file?.split("/")?.get(2)
-            sources?.captions?.map {
-                subtitleCallback.invoke(
-                    newSubtitleFile(
-                        it?.language.toString(),
-                        "$mainUrl/asset/userdata/$userData/caption/${it?.hash}/${it?.id}.${it?.extension}"
-                    )
-                )
+            val userData = sources?.player?.poster_file?.split("/")?.getOrNull(2)
+            if (!userData.isNullOrBlank()) {
+                sources.captions
+                    ?.filter { !it?.hash.isNullOrBlank() && !it?.id.isNullOrBlank() && !it?.extension.isNullOrBlank() }
+                    ?.distinctBy { "${it?.hash}/${it?.id}.${it?.extension}".lowercase() }
+                    ?.forEach {
+                        val label = it?.language?.takeIf { l -> l.isNotBlank() && !l.equals("null", true) } ?: "Subtitle"
+                        subtitleCallback.invoke(
+                            newSubtitleFile(
+                                label,
+                                "$mainUrl/asset/userdata/$userData/caption/${it?.hash}/${it?.id}.${it?.extension}"
+                            )
+                        )
+                    }
             }
         }
     }

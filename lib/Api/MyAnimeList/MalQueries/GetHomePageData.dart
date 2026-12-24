@@ -12,6 +12,11 @@ extension on MalQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.entries.any((e) => e.key != 'hidden' && e.value.isNotEmpty)) {
+              for (final list in decoded.values) {
+                for (final media in list) {
+                  TrackSyncManager.instance.applyToMedia(media);
+                }
+              }
               return decoded;
             }
           } catch (_) {}
@@ -152,12 +157,7 @@ extension on MalQueries {
         for (var media in list) {
           media.cameFromHome = true;
           if (!force) {
-            final isAnime = media.anime != null;
-            final recent = TrackSyncManager.instance.getRecentProgress(media.id, isAnime: isAnime) ??
-                (media.idMAL != null ? TrackSyncManager.instance.getRecentProgress(media.idMAL!, isAnime: isAnime) : null);
-            if (recent != null && (media.userProgress == null || recent > media.userProgress!)) {
-              media.userProgress = recent;
-            }
+            TrackSyncManager.instance.applyToMedia(media);
           }
         }
       }
@@ -177,6 +177,11 @@ extension on MalQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.entries.any((e) => e.key != 'hidden' && e.value.isNotEmpty)) {
+              for (final list in decoded.values) {
+                for (final media in list) {
+                  TrackSyncManager.instance.applyToMedia(media);
+                }
+              }
               return decoded;
             }
           } catch (_) {}

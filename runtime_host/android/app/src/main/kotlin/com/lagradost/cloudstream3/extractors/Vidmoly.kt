@@ -77,10 +77,15 @@ open class Vidmoly : ExtractorApi() {
             ?.replace("'","\"")
             ?.let { subData ->
                 tryParseJson<List<SubSource>>("[$subData]")
-                    ?.filter { it.kind == "captions" }
+                    ?.filter {
+                        val kind = it.kind?.lowercase().orEmpty()
+                        (kind == "captions" || kind == "subtitles") && !it.file.isNullOrBlank()
+                    }
+                    ?.distinctBy { it.file?.trim()?.trimEnd('/')?.lowercase() }
                     ?.forEach {
+                        val label = it.label?.takeIf { l -> l.isNotBlank() && !l.equals("null", true) } ?: "Subtitle"
                         subtitleCallback(
-                            newSubtitleFile(it.label.toString(), fixUrl(it.file.toString()))
+                            newSubtitleFile(label, fixUrl(it.file!!.trim()))
                         )
                     }
             }

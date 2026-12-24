@@ -152,7 +152,7 @@ class Video {
         // whole video.
       }
     }
-    return tracks;
+    return deduplicateTracks(tracks);
   }
 
   static List<TimeStamp> _parseTimeStamps(dynamic value) {
@@ -239,9 +239,220 @@ class Track {
   Track({this.file, this.label});
 
   Track.fromJson(Map<String, dynamic> json) {
-    file = (json['file'] ?? json['url'])?.toString().trim();
-    label = (json['label'] ?? json['lang'] ?? json['language'])?.toString().trim();
+    final rawFile = (json['file'] ?? json['url'])?.toString().trim();
+    final rawLabel = (json['label'] ?? json['lang'] ?? json['language'])
+        ?.toString()
+        .trim();
+    file = (rawFile != null && rawFile.isNotEmpty && rawFile.toLowerCase() != 'null')
+        ? rawFile
+        : null;
+    label = (rawLabel != null && rawLabel.isNotEmpty && rawLabel.toLowerCase() != 'null')
+        ? rawLabel
+        : null;
   }
 
   Map<String, dynamic> toJson() => {'file': file, 'label': label};
+}
+
+final RegExp _nonSubtitleExtRegex = RegExp(
+  r'\.(?:jpe?g|png|webp|gif|bmp|ico|avif|svg)(?:$|[?#])',
+  caseSensitive: false,
+);
+final RegExp _trackingQueryParamRegex = RegExp(
+  r'^(?:utm_.*|fbclid|gclid|yclid|mc_eid|_|cb|cachebust)$',
+  caseSensitive: false,
+);
+const Map<String, String> _subtitleLangAliases = {
+  'en': 'English',
+  'eng': 'English',
+  'english': 'English',
+  'en-us': 'English (US)',
+  'en-gb': 'English (UK)',
+  'es': 'Spanish',
+  'spa': 'Spanish',
+  'spanish': 'Spanish',
+  'es-419': 'Spanish (Latin America)',
+  'es-es': 'Spanish (Spain)',
+  'fr': 'French',
+  'fra': 'French',
+  'fre': 'French',
+  'french': 'French',
+  'de': 'German',
+  'deu': 'German',
+  'ger': 'German',
+  'german': 'German',
+  'it': 'Italian',
+  'ita': 'Italian',
+  'italian': 'Italian',
+  'pt': 'Portuguese',
+  'por': 'Portuguese',
+  'portuguese': 'Portuguese',
+  'pt-br': 'Portuguese (BR)',
+  'pob': 'Portuguese (BR)',
+  'ru': 'Russian',
+  'rus': 'Russian',
+  'russian': 'Russian',
+  'ja': 'Japanese',
+  'jpn': 'Japanese',
+  'japanese': 'Japanese',
+  'ko': 'Korean',
+  'kor': 'Korean',
+  'korean': 'Korean',
+  'zh': 'Chinese',
+  'zho': 'Chinese',
+  'chi': 'Chinese',
+  'chinese': 'Chinese',
+  'zh-cn': 'Chinese (Simplified)',
+  'zh-tw': 'Chinese (Traditional)',
+  'ar': 'Arabic',
+  'ara': 'Arabic',
+  'arabic': 'Arabic',
+  'hi': 'Hindi',
+  'hin': 'Hindi',
+  'hindi': 'Hindi',
+  'bn': 'Bengali',
+  'ben': 'Bengali',
+  'bengali': 'Bengali',
+  'id': 'Indonesian',
+  'ind': 'Indonesian',
+  'indonesian': 'Indonesian',
+  'ms': 'Malay',
+  'msa': 'Malay',
+  'may': 'Malay',
+  'tr': 'Turkish',
+  'tur': 'Turkish',
+  'turkish': 'Turkish',
+  'vi': 'Vietnamese',
+  'vie': 'Vietnamese',
+  'vietnamese': 'Vietnamese',
+  'th': 'Thai',
+  'tha': 'Thai',
+  'thai': 'Thai',
+  'pl': 'Polish',
+  'pol': 'Polish',
+  'polish': 'Polish',
+  'nl': 'Dutch',
+  'nld': 'Dutch',
+  'dut': 'Dutch',
+  'dutch': 'Dutch',
+  'sv': 'Swedish',
+  'swe': 'Swedish',
+  'swedish': 'Swedish',
+  'uk': 'Ukrainian',
+  'ukr': 'Ukrainian',
+  'ukrainian': 'Ukrainian',
+  'fil': 'Filipino',
+  'tl': 'Tagalog',
+};
+
+/// Trims and rejects empty, literal `"null"`, and image/sprite thumbnail URLs.
+String? normalizeSubtitleUrl(String? raw) {
+  if (raw == null) return null;
+  var s = raw.trim();
+  if (s.isEmpty || s.toLowerCase() == 'null') return null;
+  if (s.startsWith('//')) {
+    s = 'https:$s';
+  }
+  if (_nonSubtitleExtRegex.hasMatch(s)) return null;
+  return s;
+}
+
+/// Builds a canonical deduplication key for a subtitle/audio URL or track ID.
+String canonicalSubtitleKey(String? raw) {
+  final normalized = normalizeSubtitleUrl(raw);
+  if (normalized == null) return '';
+  if (int.tryParse(normalized) != null) return 'id:$normalized';
+  final uri = Uri.tryParse(normalized);
+  if (uri == null || (!uri.hasScheme && !normalized.startsWith('file:'))) {
+    return normalized.toLowerCase();
+  }
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') {
+    return uri.toString().split('#').first.toLowerCase();
+  }
+  final host = uri.host.toLowerCase();
+  final hasCustomPort =
+      uri.hasPort && !((scheme == 'http' && uri.port == 80) || (scheme == 'https' && uri.port == 443));
+  final portPart = hasCustomPort ? ':${uri.port}' : '';
+  var path = uri.path.replaceAll(RegExp(r'/{2,}'), '/');
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  final decodedPath = Uri.decodeFull(path);
+  final queryPairs = <String>[];
+  if (uri.hasQuery) {
+    final entries = uri.queryParametersAll.entries
+        .where((e) => !_trackingQueryParamRegex.hasMatch(e.key))
+        .toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    for (final entry in entries) {
+      final vals = List<String>.from(entry.value)..sort();
+      for (final val in vals) {
+        queryPairs.add('${Uri.decodeQueryComponent(entry.key)}=${Uri.decodeQueryComponent(val)}');
+      }
+    }
+  }
+  final queryPart = queryPairs.isNotEmpty ? '?${queryPairs.join('&')}' : '';
+  return '$host$portPart$decodedPath$queryPart';
+}
+
+/// Normalizes raw language codes/names while preserving qualifiers like CC, SDH,
+/// Forced, or Signs & Songs so legitimate variants remain distinct.
+String canonicalSubtitleLabel(String? raw) {
+  final trimmed = raw?.trim() ?? '';
+  if (trimmed.isEmpty || trimmed.toLowerCase() == 'null') return 'Subtitle';
+
+  final lower = trimmed.toLowerCase();
+  final directAlias = _subtitleLangAliases[lower] ??
+      _subtitleLangAliases[lower.replaceAll('_', '-')];
+  if (directAlias != null) return directAlias;
+
+  final match = RegExp(
+    r'^([a-z]{2,3}(?:[-_][a-z0-9]{2,4})?|[a-z]+)(?:\s*[-–(:\[]\s*|\s+)(.+)$',
+    caseSensitive: false,
+  ).firstMatch(trimmed);
+  if (match != null) {
+    final baseKey = match.group(1)!.toLowerCase().replaceAll('_', '-');
+    final rest = match.group(2)!.replaceAll(RegExp(r'^[\s\-–(\[:]+|[\s\])]+$'), '').trim();
+    final mapped = _subtitleLangAliases[baseKey];
+    if (mapped != null) {
+      if (rest.isEmpty) return mapped;
+      // Avoid redundant "English (English)"
+      if (rest.toLowerCase() == mapped.toLowerCase() || rest.toLowerCase() == baseKey) {
+        return mapped;
+      }
+      return '$mapped ($rest)';
+    }
+  }
+  return trimmed;
+}
+
+/// Deduplicates subtitle/audio tracks by canonical URL/ID, keeping the richer
+/// label when two entries resolve to the same normalized URL.
+List<Track> deduplicateTracks(Iterable<Track>? tracks) {
+  if (tracks == null) return <Track>[];
+  final result = <Track>[];
+  final indexByKey = <String, int>{};
+
+  for (final raw in tracks) {
+    final cleanUrl = normalizeSubtitleUrl(raw.file);
+    if (cleanUrl == null) continue;
+    final key = canonicalSubtitleKey(cleanUrl);
+    if (key.isEmpty) continue;
+    final cleanLabel = canonicalSubtitleLabel(raw.label);
+    final existingIdx = indexByKey[key];
+    if (existingIdx == null) {
+      indexByKey[key] = result.length;
+      result.add(Track(file: cleanUrl, label: cleanLabel));
+    } else {
+      final existing = result[existingIdx];
+      final oldLabel = existing.label ?? 'Subtitle';
+      if ((oldLabel == 'Subtitle' && cleanLabel != 'Subtitle') ||
+          (cleanLabel.length > oldLabel.length &&
+              !oldLabel.toLowerCase().contains(cleanLabel.toLowerCase()))) {
+        existing.label = cleanLabel;
+      }
+    }
+  }
+  return result;
 }

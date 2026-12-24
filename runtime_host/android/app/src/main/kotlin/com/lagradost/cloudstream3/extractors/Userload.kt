@@ -38,14 +38,18 @@ open class Userload : ExtractorApi() {
 
     private fun evaluateMath(mathExpression : String): String {
         val rhino = Context.enter()
-        rhino.initStandardObjects()
-        rhino// .setInterpretedMode(true)
-        val scope: Scriptable = rhino.initStandardObjects()
         return try {
+            rhino.setInterpretedMode(true)
+            val scope: Scriptable = rhino.initStandardObjects()
             rhino.evaluateString(scope, "eval($mathExpression)", "JavaScript", 1, null).toString()
-        }
-        catch (e: EvaluatorException){
+        } catch (e: EvaluatorException) {
             ""
+        } finally {
+            try {
+                rhino.close()
+            } catch (_: Throwable) {
+                Context.exit()
+            }
         }
     }
 

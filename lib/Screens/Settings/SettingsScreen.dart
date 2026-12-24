@@ -3,6 +3,7 @@ import 'package:weebverse/Screens/Settings/SettingsAccountScreen.dart';
 import 'package:weebverse/Screens/Settings/SettingsAddonScreen.dart';
 import 'package:weebverse/Screens/Settings/SettingsThemeScreen.dart';
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../Adaptor/Settings/SettingsAdaptor.dart';
 import '../../DataClass/Setting.dart';
@@ -112,15 +113,25 @@ class SettingsScreenState extends BaseSettingsScreen {
     loadVersion();
   }
 
-  String appVersion = 'v1.00 LTS';
+  String appVersion = '';
 
   Future<void> loadVersion() async {
+    String versionLabel = 'v1.1.0';
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (info.version.trim().isNotEmpty) {
+        final buildSuffix = info.buildNumber.trim().isNotEmpty
+            ? '+${info.buildNumber.trim()}'
+            : '';
+        versionLabel = 'v${info.version.trim()}$buildSuffix';
+      }
+    } catch (_) {}
     final hash = (await loadEnv("hash"))?.trim() ?? '';
     if (!mounted) return;
     setState(() {
       appVersion = (hash.isNotEmpty && hash != 'null')
-          ? 'v1.00 LTS ($hash)'
-          : 'v1.00 LTS';
+          ? '$versionLabel ($hash)'
+          : versionLabel;
     });
   }
 

@@ -15,22 +15,28 @@ open class Fastream: ExtractorApi() {
     suspend fun getstream(
         response: Document,
         sources: ArrayList<ExtractorLink>): Boolean{
+        val found = java.util.Collections.synchronizedList(mutableListOf<ExtractorLink>())
         response.select("script").amap { script ->
             if (script.data().contains(Regex("eval\\(function\\(p,a,c,k,e,[rd]"))) {
                 val unpacked = getAndUnpack(script.data())
-                //val m3u8regex = Regex("((https:|http:)\\/\\/.*\\.m3u8)")
-                val newm3u8link = unpacked.substringAfter("file:\"").substringBefore("\"")
-                //val m3u8link = m3u8regex.find(unpacked)?.value ?: return@forEach
+                val m3u8regex = Regex("""((?:https?:)?//[^\s"'\\]+\.m3u8[^\s"'\\]*)""")
+                val newm3u8link = if (unpacked.contains("file:\"")) {
+                    unpacked.substringAfter("file:\"").substringBefore("\"").trim()
+                } else {
+                    m3u8regex.find(unpacked)?.value?.trim().orEmpty()
+                }
+                if (newm3u8link.isEmpty()) return@amap
                 generateM3u8(
                     name,
                     newm3u8link,
                     mainUrl
                 ).forEach { link ->
-                    sources.add(link)
+                    found.add(link)
                 }
             }
         }
-        return true
+        sources.addAll(found)
+        return found.isNotEmpty()
     }
 
     override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink> {

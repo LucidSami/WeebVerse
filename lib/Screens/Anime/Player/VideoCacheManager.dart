@@ -15,6 +15,7 @@ class VideoCacheManager {
   static const int targetTrimSizeBytes = 1610612736; // 1.5 GB target after trim
 
   String? _cacheDirPath;
+  int _sessionCounter = 0;
 
   Future<String> getCacheDirPath() async {
     if (_cacheDirPath != null) return _cacheDirPath!;
@@ -27,6 +28,35 @@ class VideoCacheManager {
     // Perform LRU eviction check asynchronously
     _evictOldestIfNeeded(cacheDir);
     return _cacheDirPath!;
+  }
+
+  /// Creates an isolated per-session directory under `<tempDir>/videocache` so
+  /// switching episodes deletes only the old episode's cache with zero race.
+  Future<String> createSessionCacheDir() async {
+    final base = await getCacheDirPath();
+    final id = '${DateTime.now().microsecondsSinceEpoch}_${++_sessionCounter}';
+    final dir = Directory('$base/session_$id');
+    await dir.create(recursive: true);
+    return dir.path;
+  }
+
+  /// Deletes a single MPV session directory safely without affecting other players.
+  Future<void> clearSessionCache(String? sessionDirPath) async {
+    if (sessionDirPath == null || sessionDirPath.isEmpty) return;
+    try {
+      final dir = Directory(sessionDirPath);
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (e) {
+      debugPrint('Error clearing MPV session cache ($sessionDirPath): $e');
+    }
+  }
+
+  /// Cold-start cleanup for leftover disk cache files after crashes/SIGKILL.
+  /// Never touches `<tempDir>/weebverse_torrent`.
+  Future<void> purgeMpvCacheOnStartup() async {
+    await clearMpvTempCache();
   }
 
   Future<int> getCacheSizeBytes() async {

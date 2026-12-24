@@ -216,17 +216,20 @@ class CloudStreamSourceMethods<T extends Source>
     final controller = StreamController<List<Video>>();
     final emittedVideos = <Video>[];
     final sharedSubtitles = <Track>[];
+    final sharedSubKeys = <String>{};
     Timer? pendingSubSyncTimer;
     var hasPendingSubSync = false;
 
     List<Track> mergeSubs(List<Track>? existing) {
-      final merged = List<Track>.from(existing ?? const <Track>[]);
+      final merged = deduplicateTracks(existing);
+      final seen = merged
+          .map((m) => canonicalSubtitleKey(m.file))
+          .where((k) => k.isNotEmpty)
+          .toSet();
       for (final s in sharedSubtitles) {
-        final sf = s.file?.trim();
-        if (sf != null &&
-            sf.isNotEmpty &&
-            !merged.any((m) => m.file?.trim() == sf)) {
-          merged.add(s);
+        final key = canonicalSubtitleKey(s.file);
+        if (key.isNotEmpty && seen.add(key)) {
+          merged.add(Track(file: s.file, label: s.label));
         }
       }
       return merged;
@@ -273,11 +276,12 @@ class CloudStreamSourceMethods<T extends Source>
               Map<String, dynamic>.from(event as Map);
           if (data['_eventType'] == 'subtitle') {
             final track = Track.fromJson(data);
-            final file = track.file?.trim();
-            if (file != null &&
-                file.isNotEmpty &&
-                !sharedSubtitles.any((t) => t.file?.trim() == file)) {
-              sharedSubtitles.add(track);
+            final cleanUrl = normalizeSubtitleUrl(track.file);
+            final key = canonicalSubtitleKey(cleanUrl);
+            if (cleanUrl != null && key.isNotEmpty && sharedSubKeys.add(key)) {
+              sharedSubtitles.add(
+                Track(file: cleanUrl, label: canonicalSubtitleLabel(track.label)),
+              );
               if (emittedVideos.isNotEmpty && !controller.isClosed) {
                 hasPendingSubSync = true;
                 pendingSubSyncTimer ??= Timer(

@@ -372,6 +372,33 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Configure persistent Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release-keystore.jks
+            cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=app/release-keystore.jks
+          EOF
+            echo "Configured persistent release signing keystore from GitHub Secrets."
+          else
+            echo "::warning::ANDROID_KEYSTORE_* secrets are not set — falling back to an ephemeral debug keystore. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in repository Secrets to enable in-place APK upgrades without signature mismatch."
+          fi
+
+      - name: Compute monotonic Android build number
+        id: version
+        run: |
+          BUILD_NUMBER=$((100 + ${{ github.run_number }}))
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "Using Android versionCode/build-number: $BUILD_NUMBER"
+
       - name: Build Android Split-ABI Release APKs
         run: |
           run_with_retry() {
@@ -391,7 +418,7 @@ jobs:
               backoff=$((backoff * 2))
             done
           }
-          run_with_retry flutter build apk --release --split-per-abi --split-debug-info=build/app/outputs/symbols \
+          run_with_retry flutter build apk --release --split-per-abi --build-number="${{ steps.version.outputs.build_number }}" --split-debug-info=build/app/outputs/symbols \
             --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
             --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk WeebVerse-Android-arm64-v8a.apk
@@ -433,7 +460,7 @@ jobs:
               backoff=$((backoff * 2))
             done
           }
-          run_with_retry flutter build apk --release --split-debug-info=build/app/outputs/symbols \
+          run_with_retry flutter build apk --release --build-number="${{ steps.version.outputs.build_number }}" --split-debug-info=build/app/outputs/symbols \
             --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
             --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
           cp build/app/outputs/flutter-apk/app-release.apk WeebVerse-Android-universal.apk

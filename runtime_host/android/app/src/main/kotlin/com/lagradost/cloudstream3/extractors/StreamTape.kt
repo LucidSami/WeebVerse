@@ -36,7 +36,7 @@ open class StreamTape : ExtractorApi() {
                         val scriptContent =
                             it.substringAfter(").innerHTML").replaceFirst("=", "var url =")
                         val rhino = Context.enter()
-                        rhino// .setInterpretedMode(true)
+                        rhino.setInterpretedMode(true)
                         val scope = rhino.initStandardObjects()
                         var result = ""
                         try {

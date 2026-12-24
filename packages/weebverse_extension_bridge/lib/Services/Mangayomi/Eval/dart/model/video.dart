@@ -1,5 +1,8 @@
 import '../../javascript/http.dart';
 
+import '../../../../../Models/Video.dart'
+    show canonicalSubtitleKey, canonicalSubtitleLabel, normalizeSubtitleUrl;
+
 class Video {
   String url;
   String quality;
@@ -38,11 +41,17 @@ class Video {
   static List<Track> _parseTracks(dynamic value) {
     if (value is! List) return [];
     final tracks = <Track>[];
+    final seen = <String>{};
     for (final e in value) {
       if (e == null) continue;
       try {
         if (e is Map) {
-          tracks.add(Track.fromJson(Map<String, dynamic>.from(e)));
+          final t = Track.fromJson(Map<String, dynamic>.from(e));
+          final clean = normalizeSubtitleUrl(t.file);
+          final key = canonicalSubtitleKey(clean);
+          if (clean != null && key.isNotEmpty && seen.add(key)) {
+            tracks.add(Track(file: clean, label: canonicalSubtitleLabel(t.label)));
+          }
         }
       } catch (_) {}
     }
@@ -66,8 +75,16 @@ class Track {
   Track({this.file, this.label});
 
   Track.fromJson(Map<String, dynamic> json) {
-    file = (json['file'] ?? json['url'])?.toString().trim();
-    label = (json['label'] ?? json['lang'] ?? json['language'])?.toString().trim();
+    final rawFile = (json['file'] ?? json['url'])?.toString().trim();
+    final rawLabel = (json['label'] ?? json['lang'] ?? json['language'])
+        ?.toString()
+        .trim();
+    file = (rawFile != null && rawFile.isNotEmpty && rawFile.toLowerCase() != 'null')
+        ? rawFile
+        : null;
+    label = (rawLabel != null && rawLabel.isNotEmpty && rawLabel.toLowerCase() != 'null')
+        ? rawLabel
+        : null;
   }
 
   Map<String, dynamic> toJson() => {'file': file, 'label': label};
