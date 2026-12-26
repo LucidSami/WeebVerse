@@ -5,6 +5,9 @@ extension on MalQueries {
       "fields=mean,num_list_users,status,nsfw,my_list_status,num_episodes,num_chapters,genres,media_type,start_date,end_date";
 
   Future<Map<String, List<Media>>> _initHomePage({bool force = false}) async {
+    lastHomePageWasFromNetwork = false;
+    final fetchStartedAt = DateTime.now();
+    lastHomePageFetchStartedAt = fetchStartedAt;
     try {
       if (!force) {
         final cached = ApiCacheManager.instance.get<Map<String, dynamic>>('mal_home_page');
@@ -156,13 +159,16 @@ extension on MalQueries {
       for (var list in returnMap.values) {
         for (var media in list) {
           media.cameFromHome = true;
-          if (!force) {
+          if (force) {
+            TrackSyncManager.instance.applyToMediaIfNewerThan(media, fetchStartedAt);
+          } else {
             TrackSyncManager.instance.applyToMedia(media);
           }
         }
       }
       final hasValidHomeData = returnMap.entries.any((e) => e.key != 'hidden' && e.value.isNotEmpty);
       if (hasValidHomeData) {
+        lastHomePageWasFromNetwork = true;
         try {
           ApiCacheManager.instance.set(
             'mal_home_page',
@@ -195,6 +201,11 @@ extension on MalQueries {
         try {
           final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
           if (decoded.entries.any((e) => e.key != 'hidden' && e.value.isNotEmpty)) {
+            for (final list in decoded.values) {
+              for (final media in list) {
+                TrackSyncManager.instance.applyToMedia(media);
+              }
+            }
             return decoded;
           }
         } catch (_) {}

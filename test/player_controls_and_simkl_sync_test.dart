@@ -567,7 +567,10 @@ void main() {
         expect(Simkl.chapterRead, 11);
         expect(Simkl.statsVersion.value, greaterThan(initialStatsVersion));
 
-        expect(ApiCacheManager.instance.get('simkl_home_page'), isNull);
+        final homeCache = ApiCacheManager.instance.get<Map<String, dynamic>>('simkl_home_page');
+        expect(homeCache, isNotNull);
+        expect(homeCache!['plannedMovies'], isEmpty);
+        expect(homeCache['watchingMovies'], isEmpty);
         expect(
           ApiCacheManager.instance.get('simkl_user_medialist_movies_0'),
           isNull,

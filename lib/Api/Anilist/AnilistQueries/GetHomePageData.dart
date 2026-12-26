@@ -2,6 +2,9 @@ part of '../AnilistQueries.dart';
 
 extension on AnilistQueries {
   Future<Map<String, List<Media>>> _initHomePage({bool force = false}) async {
+    lastHomePageWasFromNetwork = false;
+    final fetchStartedAt = DateTime.now();
+    lastHomePageFetchStartedAt = fetchStartedAt;
     try {
       if (!force) {
         final cached = ApiCacheManager.instance.get<Map<String, dynamic>>('anilist_home_page');
@@ -9,6 +12,11 @@ extension on AnilistQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.isNotEmpty && decoded.values.any((list) => list.isNotEmpty)) {
+              for (final list in decoded.values) {
+                for (final media in list) {
+                  TrackSyncManager.instance.applyToMedia(media);
+                }
+              }
               return decoded;
             }
           } catch (e) {
@@ -47,6 +55,11 @@ extension on AnilistQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.isNotEmpty) {
+              for (final list in decoded.values) {
+                for (final media in list) {
+                  TrackSyncManager.instance.applyToMedia(media);
+                }
+              }
               return decoded;
             }
           } catch (e) {
@@ -257,7 +270,9 @@ extension on AnilistQueries {
       for (var list in returnMap.values) {
         for (var media in list) {
           media.cameFromHome = true;
-          if (!force) {
+          if (force) {
+            TrackSyncManager.instance.applyToMediaIfNewerThan(media, fetchStartedAt);
+          } else {
             TrackSyncManager.instance.applyToMedia(media);
           }
         }
@@ -266,6 +281,7 @@ extension on AnilistQueries {
       returnMap["hidden"] = removedMedia.toSet().toList();
       final hasAnyData = returnMap.values.any((list) => list.isNotEmpty);
       if (hasAnyData) {
+        lastHomePageWasFromNetwork = true;
         try {
           ApiCacheManager.instance.set(
             'anilist_home_page',

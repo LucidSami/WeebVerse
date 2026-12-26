@@ -76,8 +76,15 @@ class _ExtensionListState extends State<ExtensionList> {
     _activeSubs.add(sub);
   }
 
-  void _updateSource(Source source) {
-    if (source.id == null || _busySourceIds.contains(source.id)) return;
+  void _updateSource(
+    Source source, {
+    void Function(bool success)? onComplete,
+    bool showToast = true,
+  }) {
+    if (source.id == null || _busySourceIds.contains(source.id)) {
+      onComplete?.call(false);
+      return;
+    }
     setState(() => _busySourceIds.add(source.id!));
 
     final repo = _getSourceManager(source);
@@ -87,17 +94,65 @@ class _ExtensionListState extends State<ExtensionList> {
       (_) {},
       onError: (err) {
         _activeSubs.remove(sub);
-        snackString("Failed to update ${source.name ?? 'source'}: $err");
+        if (showToast) {
+          snackString("Failed to update ${source.name ?? 'source'}: $err");
+        }
         if (mounted) setState(() => _busySourceIds.remove(source.id));
+        onComplete?.call(false);
       },
       onDone: () {
         _activeSubs.remove(sub);
-        snackString("Updated ${source.name ?? 'source'}");
+        if (showToast) {
+          snackString("Updated ${source.name ?? 'source'}");
+        }
         if (mounted) setState(() => _busySourceIds.remove(source.id));
+        onComplete?.call(true);
       },
       cancelOnError: true,
     );
     _activeSubs.add(sub);
+  }
+
+  void _updateAllSources(List<Source> updatable) {
+    final seenKeys = <String>{};
+    final queue = <Source>[];
+    for (final s in updatable) {
+      if (s.id == null || _busySourceIds.contains(s.id)) continue;
+      final key = (s is PackagedSource &&
+              s.pkgName != null &&
+              s.pkgName!.isNotEmpty)
+          ? '${s.managerId}:${s.pkgName}'
+          : '${s.managerId}:${s.id}';
+      if (seenKeys.add(key)) {
+        queue.add(s);
+      }
+    }
+    if (queue.isEmpty) return;
+
+    var remaining = queue.length;
+    var updatedCount = 0;
+    var failedCount = 0;
+    for (final s in queue) {
+      _updateSource(
+        s,
+        showToast: false,
+        onComplete: (ok) {
+          if (ok) {
+            updatedCount++;
+          } else {
+            failedCount++;
+          }
+          remaining--;
+          if (remaining == 0) {
+            if (failedCount == 0) {
+              snackString('Updated $updatedCount extension${updatedCount == 1 ? '' : 's'}');
+            } else {
+              snackString('Updated $updatedCount, failed $failedCount');
+            }
+          }
+        },
+      );
+    }
   }
 
   Future<void> _uninstallSource(Source source) async {
@@ -197,19 +252,7 @@ class _ExtensionListState extends State<ExtensionList> {
               child: Align(
                 alignment: Alignment.centerRight,
                 child: FilledButton.tonalIcon(
-                  onPressed: () {
-                    final seenKeys = <String>{};
-                    for (final s in updatable) {
-                      final key = (s is PackagedSource &&
-                              s.pkgName != null &&
-                              s.pkgName!.isNotEmpty)
-                          ? '${s.managerId}:${s.pkgName}'
-                          : '${s.managerId}:${s.id}';
-                      if (seenKeys.add(key)) {
-                        _updateSource(s);
-                      }
-                    }
-                  },
+                  onPressed: () => _updateAllSources(updatable),
                   icon: const Icon(Icons.system_update_alt_rounded, size: 18),
                   label: Text('Update All (${updatable.length})'),
                 ),

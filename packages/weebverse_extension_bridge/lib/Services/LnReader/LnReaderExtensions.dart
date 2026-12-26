@@ -223,54 +223,76 @@ class LnReaderExtensions extends Extension {
     }
   }
 
+  final Map<String, Stream<double>> _updatesInFlight = {};
+
   @override
   Stream<double> updateSource(Source source) {
-    return progressStream((_) async {
-      final s = source as LSource;
-      LnReaderSourceMethods.invalidate(s.id);
-      final type = s.itemType!;
-      final raw = state(type).rawAvailable.value;
-      final repoMatch = raw.whereType<LSource>().where((e) => e.id == s.id).firstOrNull;
-      final scriptUrl = repoMatch?.sourceCodeUrl ?? s.sourceCodeUrl;
-      if (scriptUrl == null) throw Exception("Missing plugin URL");
+    final s = source as LSource;
+    final id = s.id;
+    if (id != null) {
+      final inFlight = _updatesInFlight[id];
+      if (inFlight != null) return inFlight;
+    }
 
-      final res = await _client
-          .get(Uri.parse(scriptUrl))
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) {
-        throw Exception("Update download failed (${res.statusCode})");
+    final stream = progressStream((_) async {
+      try {
+        LnReaderSourceMethods.invalidate(s.id);
+        final type = s.itemType!;
+        final raw = state(type).rawAvailable.value;
+        final repoMatch = raw.whereType<LSource>().where((e) => e.id == s.id).fold<LSource?>(
+          null,
+          (best, cand) => (best == null ||
+                  compareVersions(cand.version ?? '0', best.version ?? '0') > 0)
+              ? cand
+              : best,
+        );
+        final scriptUrl = repoMatch?.sourceCodeUrl ?? s.sourceCodeUrl;
+        if (scriptUrl == null) throw Exception("Missing plugin URL");
+
+        final res = await _client
+            .get(Uri.parse(scriptUrl))
+            .timeout(const Duration(seconds: 15));
+        if (res.statusCode != 200) {
+          throw Exception("Update download failed (${res.statusCode})");
+        }
+
+        final list = _loadInstalled(type);
+        final i = list.indexWhere((e) => e.id == s.id);
+        if (i == -1) return;
+
+        final cssUrl = repoMatch?.customCssUrl ?? s.customCssUrl;
+        String? updatedCss;
+        if (cssUrl != null && cssUrl.isNotEmpty) {
+          try {
+            final css = await _client
+                .get(Uri.parse(cssUrl))
+                .timeout(const Duration(seconds: 15));
+            if (css.statusCode == 200) updatedCss = css.body;
+          } catch (_) {}
+        }
+
+        list[i] = list[i]
+          ..name = repoMatch?.name ?? list[i].name
+          ..baseUrl = repoMatch?.baseUrl ?? list[i].baseUrl
+          ..iconUrl = repoMatch?.iconUrl ?? list[i].iconUrl
+          ..sourceCodeUrl = scriptUrl
+          ..sourceCode = res.body
+          ..customCssUrl = cssUrl ?? list[i].customCssUrl
+          ..customCss = updatedCss ?? list[i].customCss
+          ..version = repoMatch?.version ?? s.versionLast ?? s.version
+          ..versionLast = null
+          ..hasUpdate = false;
+        _saveInstalled(list, type);
+        state(type).installed.value = List.unmodifiable(list);
+        detectUpdates(raw, type);
+      } finally {
+        if (id != null) _updatesInFlight.remove(id);
       }
-
-      final list = _loadInstalled(type);
-      final i = list.indexWhere((e) => e.id == s.id);
-      if (i == -1) return;
-
-      final cssUrl = repoMatch?.customCssUrl ?? s.customCssUrl;
-      String? updatedCss;
-      if (cssUrl != null && cssUrl.isNotEmpty) {
-        try {
-          final css = await _client
-              .get(Uri.parse(cssUrl))
-              .timeout(const Duration(seconds: 15));
-          if (css.statusCode == 200) updatedCss = css.body;
-        } catch (_) {}
-      }
-
-      list[i] = list[i]
-        ..name = repoMatch?.name ?? list[i].name
-        ..baseUrl = repoMatch?.baseUrl ?? list[i].baseUrl
-        ..iconUrl = repoMatch?.iconUrl ?? list[i].iconUrl
-        ..sourceCodeUrl = scriptUrl
-        ..sourceCode = res.body
-        ..customCssUrl = cssUrl ?? list[i].customCssUrl
-        ..customCss = updatedCss ?? list[i].customCss
-        ..version = repoMatch?.version ?? s.versionLast ?? s.version
-        ..versionLast = null
-        ..hasUpdate = false;
-      _saveInstalled(list, type);
-      state(type).installed.value = List.unmodifiable(list);
-      detectUpdates(raw, type);
     });
+    if (id != null) {
+      _updatesInFlight[id] = stream;
+    }
+    return stream;
   }
 
   @override
@@ -278,7 +300,14 @@ class LnReaderExtensions extends Extension {
     final installed = _loadInstalled(type);
     if (installed.isEmpty || available.isEmpty) return;
 
-    final repoMap = {for (final s in available) s.id: s};
+    final repoMap = <String?, Source>{};
+    for (final s in available) {
+      final existing = repoMap[s.id];
+      if (existing == null ||
+          compareVersions(s.version ?? "0", existing.version ?? "0") > 0) {
+        repoMap[s.id] = s;
+      }
+    }
     var changed = false;
 
     for (var i = 0; i < installed.length; i++) {

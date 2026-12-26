@@ -71,7 +71,9 @@ class SimklMutations implements Mutations {
   }
 
   void _invalidateAndRefresh({bool refresh = true, int? mediaId}) {
-    ApiCacheManager.instance.invalidatePrefix('simkl_home_page');
+    if (refresh) {
+      ApiCacheManager.instance.invalidatePrefix('simkl_home_page');
+    }
     ApiCacheManager.instance.invalidatePrefix('simkl_list_');
     ApiCacheManager.instance.invalidatePrefix('simkl_detail_');
     ApiCacheManager.instance.invalidatePrefix('simkl_user_medialist_');

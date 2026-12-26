@@ -438,10 +438,37 @@ class CloudStreamDesktopExtensions extends Extension {
     final s = source as CdSource;
     final type = source.itemType!;
 
+    final rawAvail = state(type).rawAvailable.value.whereType<CdSource>();
+    final sKeys = _sourceMatchKeys(s);
+    CdSource? repoMatch;
+    for (final candidate in rawAvail) {
+      if (sKeys.any(_sourceMatchKeys(candidate).contains)) {
+        if (repoMatch == null ||
+            compareVersions(candidate.version ?? '0', repoMatch.version ?? '0') > 0) {
+          repoMatch = candidate;
+        }
+      }
+    }
+    if (repoMatch != null) {
+      if (repoMatch.pluginUrl != null && repoMatch.pluginUrl!.isNotEmpty) {
+        s.pluginUrl = repoMatch.pluginUrl;
+      }
+      s.repo = repoMatch.repo ?? s.repo;
+      s.versionLast = repoMatch.versionLast ?? repoMatch.version ?? s.versionLast;
+      s.version ??= repoMatch.version;
+      s.iconUrl = (repoMatch.iconUrl != null && repoMatch.iconUrl!.isNotEmpty)
+          ? repoMatch.iconUrl
+          : s.iconUrl;
+      if (repoMatch.tvTypes != null && repoMatch.tvTypes!.isNotEmpty) {
+        s.tvTypes = repoMatch.tvTypes;
+      }
+    }
+
     final rawPluginUrl = s.pluginUrl;
     if (rawPluginUrl == null || rawPluginUrl.isEmpty) {
       throw Exception("Plugin URL missing");
     }
+    final oldPluginPath = s.sourcePlugin;
     final pluginUrl = Extension.normalizeRepoUrl(
       rawPluginUrl,
       allowCuttlyShortcode: true,
@@ -501,12 +528,23 @@ class CloudStreamDesktopExtensions extends Extension {
       }
 
       await _deleteCachedJar(file);
+      if (oldPluginPath != null && oldPluginPath.isNotEmpty) {
+        final oldFile = File(oldPluginPath);
+        if (oldFile.path != file.path && await oldFile.exists()) {
+          try {
+            await _deleteCachedJar(oldFile);
+            await oldFile.delete();
+          } catch (_) {}
+        }
+      }
 
+      final persistedVersion = s.versionLast ?? s.version;
       final encodedMeta = jsonEncode({
         'iconUrl': s.iconUrl,
         'repo': s.repo,
         'pluginUrl': pluginUrl,
-        'versionLast': s.version,
+        'version': persistedVersion,
+        'versionLast': s.versionLast ?? persistedVersion,
         if (s.tvTypes != null && s.tvTypes!.isNotEmpty) 'tvTypes': s.tvTypes,
       });
       _writeBucketMeta(type, fileBaseKey, rawKeyName, encodedMeta);
@@ -723,7 +761,11 @@ class CloudStreamDesktopExtensions extends Extension {
     final repoMap = <String, CdSource>{};
     for (final s in available.cast<CdSource>()) {
       for (final k in _sourceMatchKeys(s)) {
-        repoMap.putIfAbsent(k, () => s);
+        final existing = repoMap[k];
+        if (existing == null ||
+            compareVersions(s.version ?? "0", existing.version ?? "0") > 0) {
+          repoMap[k] = s;
+        }
       }
     }
 
@@ -733,8 +775,12 @@ class CloudStreamDesktopExtensions extends Extension {
       final inst = installed[i];
       CdSource? repo;
       for (final k in _sourceMatchKeys(inst)) {
-        repo = repoMap[k];
-        if (repo != null) break;
+        final candidate = repoMap[k];
+        if (candidate != null &&
+            (repo == null ||
+                compareVersions(candidate.version ?? "0", repo.version ?? "0") > 0)) {
+          repo = candidate;
+        }
       }
 
       if (repo == null) continue;
@@ -745,8 +791,10 @@ class CloudStreamDesktopExtensions extends Extension {
           ..pluginUrl = repo.pluginUrl
           ..versionLast = repo.version;
         changed = true;
-      } else if (inst.hasUpdate == true) {
-        installed[i] = inst..hasUpdate = false;
+      } else if (inst.hasUpdate == true || inst.versionLast != null) {
+        installed[i] = inst
+          ..hasUpdate = false
+          ..versionLast = null;
         changed = true;
       }
       if ((inst.iconUrl == null || inst.iconUrl!.isEmpty) &&

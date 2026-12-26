@@ -44,8 +44,8 @@ class AnilistMutations extends Mutations {
       includePrivate: includePrivate,
     );
     if (ok) {
-      ApiCacheManager.instance.invalidate('anilist_home_page');
       if (triggerRefresh) {
+        ApiCacheManager.instance.invalidate('anilist_home_page');
         Refresh.trigger(RefreshId.Anilist.homePage);
         Refresh.trigger(media.id);
       }
@@ -60,8 +60,8 @@ class AnilistMutations extends Mutations {
   }) async {
     final ok = await _deleteFromList(media);
     if (ok) {
-      ApiCacheManager.instance.invalidate('anilist_home_page');
       if (triggerRefresh) {
+        ApiCacheManager.instance.invalidate('anilist_home_page');
         Refresh.trigger(RefreshId.Anilist.homePage);
         Refresh.trigger(media.id);
       }
@@ -77,8 +77,9 @@ class AnilistMutations extends Mutations {
   }) async {
     final ok = await _setProgress(media, episode);
     if (ok) {
-      ApiCacheManager.instance.invalidate('anilist_home_page');
       if (triggerRefresh) {
+        ApiCacheManager.instance.invalidate('anilist_home_page');
+        Refresh.trigger(RefreshId.Anilist.homePage);
         Refresh.trigger(media.id);
       }
     }

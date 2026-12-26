@@ -33,7 +33,7 @@ data class ExtensionSourceJsonObject(
 )
 
 private fun ExtensionJsonObject.extractLibVersion(): Double {
-    return version.substringBeforeLast('.').toDouble()
+    return version.substringBeforeLast('.').toDoubleOrNull() ?: 0.0
 }
 
 private fun List<ExtensionSourceJsonObject>.toAnimeExtensionSources(): List<AvailableAnimeSources> {

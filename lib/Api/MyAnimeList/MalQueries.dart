@@ -94,6 +94,9 @@ class MalQueries extends Queries {
   Future<bool>? getUserData({bool force = false}) =>
       _getUserData(force: force);
 
+  bool lastHomePageWasFromNetwork = false;
+  DateTime? lastHomePageFetchStartedAt;
+
   @override
   Future<Map<String, List<Media>>>? initHomePage({bool force = false}) =>
       _initHomePage(force: force);

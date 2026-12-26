@@ -282,10 +282,12 @@ class _PlayerControllerState extends State<PlayerController> {
     _mergeControllerTracks();
 
     if (settings.showSubtitle == true &&
+        !controller.subtitleSelectionInProgress &&
         (controller.currentSubtitleUri.value == null ||
             controller.currentSubtitleUri.value!.isEmpty)) {
       final subs = currentQuality.subtitles ?? const <v.Track>[];
-      var defaultSub = subs.firstWhereOrNull((element) {
+      final defaultSub = BaseVideoPlayer.selectPreferredExternalSubtitle(subs) ??
+          subs.firstWhereOrNull((element) {
             final label = (element.label ?? '').toLowerCase().trim();
             return BaseVideoPlayer.isEnglishTrack(element) &&
                 !label.contains('sign') &&

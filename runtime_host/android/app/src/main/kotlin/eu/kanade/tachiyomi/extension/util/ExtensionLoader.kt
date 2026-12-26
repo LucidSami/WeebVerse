@@ -111,7 +111,14 @@ internal object ExtensionLoader {
                             val pkgInfo = pkgManager.getPackageArchiveInfo(src.absolutePath, PACKAGE_FLAGS)
                             if (pkgInfo == null || !isPackageAnExtension(MediaType.MANGA, pkgInfo)) continue
                             val dst = File(privateDir, src.name)
-                            if (dst.exists() && dst.length() == src.length()) continue
+                            if (dst.exists()) {
+                                val dstPkgInfo = pkgManager.getPackageArchiveInfo(dst.absolutePath, PACKAGE_FLAGS)
+                                val srcVer = PackageInfoCompat.getLongVersionCode(pkgInfo)
+                                val dstVer = dstPkgInfo?.let { PackageInfoCompat.getLongVersionCode(it) } ?: -1L
+                                if (dstVer == srcVer && dst.length() == src.length() && dst.lastModified() >= src.lastModified()) {
+                                    continue
+                                }
+                            }
                             val tmp = File(privateDir, "${src.name}.tmp")
                             tmp.outputStream().use { out ->
                                 src.inputStream().use { it.copyTo(out) }
@@ -142,17 +149,31 @@ internal object ExtensionLoader {
             emptyList()
         }
 
-        val sharedPkgsSet = sharedExtPkgs.map { it.packageName }.toSet()
-        val allPkgs = (sharedExtPkgs + privateExtPkgs).distinctBy { it.packageName }
+        val sharedByPkg = sharedExtPkgs.associateBy { it.packageName }
+        val privateByPkg = privateExtPkgs.associateBy { it.packageName }
+        val allPkgNames = LinkedHashSet<String>().apply {
+            addAll(sharedByPkg.keys)
+            addAll(privateByPkg.keys)
+        }
+        val selectedPkgs = allPkgNames.mapNotNull { pkgName ->
+            val shared = sharedByPkg[pkgName]
+            val private = privateByPkg[pkgName]
+            when {
+                shared == null -> private?.let { it to false }
+                private == null -> shared to true
+                PackageInfoCompat.getLongVersionCode(shared) >=
+                    PackageInfoCompat.getLongVersionCode(private) -> shared to true
+                else -> private to false
+            }
+        }
 
-        if (allPkgs.isEmpty()) return emptyList()
+        if (selectedPkgs.isEmpty()) return emptyList()
 
         val originalPriority = Thread.currentThread().priority
         Thread.currentThread().priority = Thread.MIN_PRIORITY
         return try {
-            allPkgs.map {
-                val isShared = sharedPkgsSet.contains(it.packageName)
-                loadMangaExtension(context, it.packageName, it, isShared)
+            selectedPkgs.map { (pkgInfo, isShared) ->
+                loadMangaExtension(context, pkgInfo.packageName, pkgInfo, isShared)
             }
         } finally {
             Thread.currentThread().priority = originalPriority

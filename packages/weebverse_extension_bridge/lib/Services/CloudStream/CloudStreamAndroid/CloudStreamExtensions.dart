@@ -597,22 +597,29 @@ class CloudStreamExtensions extends Extension {
     final s = source as CSource;
     final type = source.itemType ?? ItemType.anime;
 
-    if (s.pluginUrl == null || s.pluginUrl!.isEmpty) {
-      final rawAvail = state(type).rawAvailable.value.whereType<CSource>();
-      final sKeys = _sourceMatchKeys(s);
-      CSource? repoMatch;
-      for (final candidate in rawAvail) {
-        if (sKeys.any(_sourceMatchKeys(candidate).contains)) {
+    final rawAvail = state(type).rawAvailable.value.whereType<CSource>();
+    final sKeys = _sourceMatchKeys(s);
+    CSource? repoMatch;
+    for (final candidate in rawAvail) {
+      if (sKeys.any(_sourceMatchKeys(candidate).contains)) {
+        if (repoMatch == null ||
+            compareVersions(candidate.version ?? '0', repoMatch.version ?? '0') > 0) {
           repoMatch = candidate;
-          break;
         }
       }
-      if (repoMatch != null) {
-        s.pluginUrl ??= repoMatch.pluginUrl;
-        s.repo ??= repoMatch.repo;
-        s.version ??= repoMatch.version;
-        s.versionLast ??= repoMatch.versionLast ?? repoMatch.version;
-        s.iconUrl ??= repoMatch.iconUrl;
+    }
+    if (repoMatch != null) {
+      if (repoMatch.pluginUrl != null && repoMatch.pluginUrl!.isNotEmpty) {
+        s.pluginUrl = repoMatch.pluginUrl;
+      }
+      s.repo = repoMatch.repo ?? s.repo;
+      s.versionLast = repoMatch.versionLast ?? repoMatch.version ?? s.versionLast;
+      s.version ??= repoMatch.version;
+      s.iconUrl = (repoMatch.iconUrl != null && repoMatch.iconUrl!.isNotEmpty)
+          ? repoMatch.iconUrl
+          : s.iconUrl;
+      if (repoMatch.tvTypes != null && repoMatch.tvTypes!.isNotEmpty) {
+        s.tvTypes = repoMatch.tvTypes;
       }
     }
 
@@ -622,6 +629,7 @@ class CloudStreamExtensions extends Extension {
 
     final normalizedUrl = normalizeCloudStreamUrl(s.pluginUrl!);
     final dir = await _getPluginDirectory(type);
+    final oldPluginPath = s.sourcePlugin;
     final filename = "${_safeFileBaseName(s.internalName ?? s.name ?? s.id ?? 'extension')}.cs3";
     final file = File(path.join(dir.path, filename));
     final tempFile = File(path.join(dir.path, "$filename.tmp"));
@@ -718,6 +726,21 @@ class CloudStreamExtensions extends Extension {
             await backupFile.delete();
           } catch (_) {}
         }
+        // Remove stale previous plugin archive if its filename changed on update.
+        if (oldPluginPath != null && oldPluginPath.isNotEmpty) {
+          final oldFile = File(oldPluginPath);
+          if (oldFile.path != file.path && await oldFile.exists()) {
+            try {
+              await platform.invokeMethod('deletePlugin', {
+                'internalName': s.internalName ?? s.name ?? '',
+                'path': oldFile.path,
+              });
+            } catch (_) {}
+            try {
+              await oldFile.delete();
+            } catch (_) {}
+          }
+        }
         Logger.log("Successfully loaded CloudStream plugin: ${s.name}");
 
         final persistedVersion = s.versionLast ?? s.version;
@@ -742,6 +765,24 @@ class CloudStreamExtensions extends Extension {
           await fetchInstalledMovieExtensions();
         } else {
           await fetchInstalledAnimeExtensions();
+        }
+
+        // Clear stale update flags on sibling providers registered by the same .cs3 archive.
+        final updatedInstalled = state(type).installed.value.cast<CSource>().toList();
+        var siblingCleared = false;
+        for (var i = 0; i < updatedInstalled.length; i++) {
+          final inst = updatedInstalled[i];
+          if (inst.sourcePlugin != null &&
+              path.basenameWithoutExtension(inst.sourcePlugin!) == fileBaseKey &&
+              (inst.hasUpdate == true || inst.versionLast != null)) {
+            updatedInstalled[i] = inst
+              ..hasUpdate = false
+              ..versionLast = null;
+            siblingCleared = true;
+          }
+        }
+        if (siblingCleared) {
+          state(type).installed.value = List.unmodifiable(updatedInstalled);
         }
 
         final raw = state(type).rawAvailable.value;
@@ -805,6 +846,8 @@ class CloudStreamExtensions extends Extension {
           _safeFileBaseName(s.name!).toLowerCase(),
         if (s.pluginUrl != null && s.pluginUrl!.endsWith('.cs3'))
           path.basenameWithoutExtension(s.pluginUrl!).toLowerCase(),
+        if (s.sourcePlugin != null && s.sourcePlugin!.isNotEmpty)
+          path.basenameWithoutExtension(s.sourcePlugin!).toLowerCase(),
       }..removeWhere((n) => n.isEmpty);
 
       String? matchedFilePath;
@@ -937,7 +980,11 @@ class CloudStreamExtensions extends Extension {
     final repoMap = <String, CSource>{};
     for (final s in availableList) {
       for (final k in _sourceMatchKeys(s)) {
-        repoMap.putIfAbsent(k, () => s);
+        final existing = repoMap[k];
+        if (existing == null ||
+            compareVersions(s.version ?? "0", existing.version ?? "0") > 0) {
+          repoMap[k] = s;
+        }
       }
     }
 
@@ -947,8 +994,12 @@ class CloudStreamExtensions extends Extension {
       final inst = installed[i];
       CSource? repo;
       for (final k in _sourceMatchKeys(inst)) {
-        repo = repoMap[k];
-        if (repo != null) break;
+        final candidate = repoMap[k];
+        if (candidate != null &&
+            (repo == null ||
+                compareVersions(candidate.version ?? "0", repo.version ?? "0") > 0)) {
+          repo = candidate;
+        }
       }
 
       if (repo == null) continue;
@@ -959,8 +1010,10 @@ class CloudStreamExtensions extends Extension {
           ..pluginUrl = repo.pluginUrl
           ..versionLast = repo.version;
         changed = true;
-      } else if (inst.hasUpdate == true) {
-        installed[i] = inst..hasUpdate = false;
+      } else if (inst.hasUpdate == true || inst.versionLast != null) {
+        installed[i] = inst
+          ..hasUpdate = false
+          ..versionLast = null;
         changed = true;
       }
       if (repo.iconUrl != null && repo.iconUrl!.isNotEmpty && repo.iconUrl != inst.iconUrl) {

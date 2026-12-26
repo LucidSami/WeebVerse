@@ -3,9 +3,11 @@ import 'package:get/get_rx/src/rx_types/rx_types.dart';
 import 'package:get/get_state_manager/src/simple/get_controllers.dart';
 
 import '../../Api/Anilist/Anilist.dart';
+import '../../Api/Simkl/SimklSyncManager.dart';
 import '../../DataClass/Media.dart';
 import '../../Services/ApiCacheManager.dart';
 import '../../Services/MediaService.dart';
+import '../../Services/TrackSyncManager.dart';
 
 class MediaListViewModel extends GetxController {
   var mediaList = Rxn<Map<String, List<Media>>>();
@@ -28,6 +30,15 @@ class MediaListViewModel extends GetxController {
         try {
           final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
           if (decoded.isNotEmpty && decoded.values.any((list) => list.isNotEmpty)) {
+            for (final list in decoded.values) {
+              for (final m in list) {
+                if (m.simkl) {
+                  SimklSyncManager.instance.applyToMedia(m);
+                } else {
+                  TrackSyncManager.instance.applyToMedia(m);
+                }
+              }
+            }
             mediaList.value = decoded;
           }
         } catch (_) {}
@@ -60,6 +71,17 @@ class MediaListViewModel extends GetxController {
       }
 
       if (result.isNotEmpty) {
+        if (!force) {
+          for (final list in result.values) {
+            for (final m in list) {
+              if (m.simkl) {
+                SimklSyncManager.instance.applyToMedia(m);
+              } else {
+                TrackSyncManager.instance.applyToMedia(m);
+              }
+            }
+          }
+        }
         mediaList.value = result;
         try {
           ApiCacheManager.instance.set(

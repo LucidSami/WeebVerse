@@ -219,7 +219,7 @@ List<Widget> playerSettings(
                     type: SettingType.switchType,
                     name: 'Native ExoPlayer (HW + LTPO)',
                     description:
-                        'Use AndroidX Media3 with pure hardware decoding and adaptive LTPO refresh rate. Turn off to use MPV.',
+                        'Use AndroidX Media3 with pure hardware decoding and adaptive LTPO refresh rate. Automatically falls back to MPV on unsupported codecs/containers; turn off to use MPV by default.',
                     icon: Icons.memory_rounded,
                     isChecked: loadData(PrefName.useExoPlayer),
                     onSwitchChange: (value) {
@@ -227,6 +227,55 @@ List<Widget> playerSettings(
                       setState(() {});
                     },
                   ),
+                Setting(
+                  type: SettingType.normal,
+                  name: 'MPV Hardware Decoder',
+                  description: () {
+                    const labels = {
+                      'default': 'Platform Default (Auto Safe on Android, Auto on Desktop/iOS)',
+                      'auto-safe': 'Auto Safe (Recommended for Android texture)',
+                      'auto': 'Auto',
+                      'hw': 'Hardware (Copy)',
+                      'hw-plus': 'Hardware Plus',
+                      'sw': 'Software (CPU)',
+                    };
+                    final current = loadData(PrefName.mpvDecoder);
+                    return labels[current] ?? labels['default']!;
+                  }(),
+                  icon: Icons.tune_rounded,
+                  onClick: () {
+                    const keys = [
+                      'default',
+                      'auto-safe',
+                      'auto',
+                      'hw',
+                      'hw-plus',
+                      'sw',
+                    ];
+                    const labels = [
+                      'Platform Default',
+                      'Auto Safe (Copy)',
+                      'Auto',
+                      'Hardware (Copy)',
+                      'Hardware Plus',
+                      'Software (CPU)',
+                    ];
+                    final current = loadData(PrefName.mpvDecoder);
+                    final idx = keys.indexOf(current);
+                    AlertDialogBuilder(context)
+                      ..setTitle('MPV Hardware Decoder')
+                      ..singleChoiceItems(
+                        labels,
+                        idx < 0 ? 0 : idx,
+                        (value) {
+                          saveData(PrefName.mpvDecoder, keys[value]);
+                          setState(() {});
+                          s(() {});
+                        },
+                      )
+                      ..show();
+                  },
+                ),
                 Setting(
                   type: SettingType.switchType,
                   name: getString.cursedSpeed,

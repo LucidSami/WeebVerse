@@ -107,14 +107,14 @@ class MalMutations extends Mutations {
           }
         }
 
-        ApiCacheManager.instance.invalidate('mal_home_page');
+        if (triggerRefresh) {
+          ApiCacheManager.instance.invalidate('mal_home_page');
+          Refresh.trigger(RefreshId.Mal.homePage);
+          Refresh.trigger(media.id);
+        }
         ApiCacheManager.instance.invalidate(
           isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
         );
-
-        if (triggerRefresh) {
-          Refresh.trigger(media.id);
-        }
         snackString("Setting progress to $progress");
         return true;
       } else {
@@ -199,17 +199,17 @@ class MalMutations extends Mutations {
       final response = await executeMutation(url, method: 'PUT', body: body);
       if (response != null && response.statusCode >= 200 && response.statusCode < 300) {
         media.userStatus = body["status"];
-        ApiCacheManager.instance.invalidate('mal_home_page');
-        ApiCacheManager.instance.invalidate(
-          isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
-        );
         if (triggerRefresh) {
+          ApiCacheManager.instance.invalidate('mal_home_page');
           Refresh.trigger(RefreshId.Mal.homePage);
           Refresh.trigger(media.id);
           if (media.idMAL != null) {
             Refresh.trigger(media.idMAL!);
           }
         }
+        ApiCacheManager.instance.invalidate(
+          isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
+        );
         snackString("Saved to your list");
         return true;
       } else {
@@ -252,18 +252,17 @@ class MalMutations extends Mutations {
         media.userCompletedAt = null;
         media.userRepeat = 0;
 
-        ApiCacheManager.instance.invalidate('mal_home_page');
-        ApiCacheManager.instance.invalidate(
-          isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
-        );
-
         if (triggerRefresh) {
+          ApiCacheManager.instance.invalidate('mal_home_page');
           Refresh.trigger(RefreshId.Mal.homePage);
           Refresh.trigger(media.id);
           if (media.idMAL != null) {
             Refresh.trigger(media.idMAL!);
           }
         }
+        ApiCacheManager.instance.invalidate(
+          isAnime ? 'mal_user_anime_list' : 'mal_user_manga_list',
+        );
         snackString("Removed ${media.mainName()} from your list");
         return true;
       } else {

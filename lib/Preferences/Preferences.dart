@@ -152,6 +152,8 @@ class PrefName {
   // TODO => Remoove this when you add player settings (needless to say but still)
   static Pref<bool> useExoPlayer =
       const Pref<bool>('useExoPlayer', true, PrefLocation.PLAYER);
+  static Pref<String> mpvDecoder =
+      const Pref<String>('mpvDecoder', 'default', PrefLocation.PLAYER);
   static Pref<String> mpvConfigDir =
       const Pref<String>('mpvConfigDir', '', PrefLocation.PLAYER);
   static Pref<bool> useCustomMpvConfig =

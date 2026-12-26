@@ -110,10 +110,16 @@ class AnilistHomeScreen extends BaseHomeScreen {
           (Anilist.userid == null || Anilist.userid! <= 0)) {
         await getUserId(force: force);
       }
-      final res = await Anilist.query!.initHomePage(force: force);
+      final anilistQueries = Anilist.query as AnilistQueries?;
+      final res = await anilistQueries?.initHomePage(force: force);
       if (res != null && res.isNotEmpty) {
-        if (force) {
-          TrackSyncManager.instance.clearRecentOverrides();
+        if (force && (anilistQueries?.lastHomePageWasFromNetwork ?? false)) {
+          final cutoff = anilistQueries?.lastHomePageFetchStartedAt;
+          if (cutoff != null) {
+            TrackSyncManager.instance.clearRecentOverridesBefore(cutoff);
+          } else {
+            TrackSyncManager.instance.clearRecentOverrides();
+          }
         }
         _setMediaList(res);
       } else if (animeContinue.value == null) {

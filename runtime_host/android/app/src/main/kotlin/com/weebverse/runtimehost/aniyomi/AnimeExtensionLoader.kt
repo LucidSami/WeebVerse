@@ -66,7 +66,15 @@ internal object AnimeExtensionLoader {
                     val externalApks = externalDir.listFiles()?.filter { it.isFile && it.extension == "apk" } ?: emptyList()
                     for (src in externalApks) {
                         val dst = File(privateDir, src.name)
-                        if (dst.exists() && dst.length() == src.length()) continue
+                        if (dst.exists()) {
+                            val srcPkgInfo = pkgManager.getPackageArchiveInfo(src.absolutePath, PACKAGE_FLAGS)
+                            val dstPkgInfo = pkgManager.getPackageArchiveInfo(dst.absolutePath, PACKAGE_FLAGS)
+                            val srcVer = srcPkgInfo?.let { PackageInfoCompat.getLongVersionCode(it) } ?: -1L
+                            val dstVer = dstPkgInfo?.let { PackageInfoCompat.getLongVersionCode(it) } ?: -1L
+                            if (srcVer >= 0L && dstVer == srcVer && dst.length() == src.length() && dst.lastModified() >= src.lastModified()) {
+                                continue
+                            }
+                        }
                         val tmp = File(privateDir, "${src.name}.tmp")
                         tmp.outputStream().use { out ->
                             src.inputStream().use { it.copyTo(out) }

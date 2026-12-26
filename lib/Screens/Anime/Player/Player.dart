@@ -202,6 +202,14 @@ class MediaPlayerState extends State<MediaPlayer>
     });
   }
 
+  bool _isSwitchingToFallback = false;
+
+  void _onMpvPlaybackError(String code, String msg) {
+    if (!mounted) return;
+    showControlsTemporarily();
+    snackString('Stream error ($code): try switching server');
+  }
+
   void _initializePlayer() {
     currentQuality = widget.videos[widget.index];
     final overrideController = widget.testPlayerController;
@@ -224,7 +232,11 @@ class MediaPlayerState extends State<MediaPlayer>
         },
       );
     } else {
-      videoPlayerController = MediaKitPlayer(resizeMode, settings);
+      videoPlayerController = MediaKitPlayer(
+        resizeMode,
+        settings,
+        onPlaybackError: _onMpvPlaybackError,
+      );
     }
     var sourceName = MediaService.serviceForMedia(
       widget.media,
@@ -242,15 +254,22 @@ class MediaPlayerState extends State<MediaPlayer>
         currentProgress != null &&
         maxProgress != null &&
         currentProgress / maxProgress > 0.90;
+    final startPos = completed
+        ? Duration.zero
+        : Duration(seconds: currentProgress ?? 0);
 
     (() async {
       try {
         await videoPlayerController.open(
           currentQuality,
-          completed ? Duration.zero : Duration(seconds: currentProgress ?? 0),
+          startPos,
           episodeNumber: widget.currentEpisode.episodeNumber,
         );
       } catch (e) {
+        if (mounted && videoPlayerController is ExoVideoPlayer) {
+          await _switchToMediaKitFallback(startPos, '$e');
+          return;
+        }
         snackString("Error opening video: $e");
         if (mounted) {
           Navigator.pop(context);
@@ -266,33 +285,49 @@ class MediaPlayerState extends State<MediaPlayer>
     Duration position,
     String reason,
   ) async {
-    if (!mounted || videoPlayerController is MediaKitPlayer) return;
-    final oldController = videoPlayerController;
-    final fallback = MediaKitPlayer(resizeMode, settings);
-    setState(() {
-      videoPlayerController = fallback;
-      mediaSession.dispose();
-      mediaSession = MediaSessionManager(
-        player: fallback,
-        media: widget.media,
-        episode: widget.currentEpisode,
-      );
-      Future.microtask(mediaSession.initialize);
-    });
-    _attachPlayingAutoHideWorker();
-    oldController.dispose();
+    if (!mounted ||
+        _isSwitchingToFallback ||
+        videoPlayerController is MediaKitPlayer) {
+      return;
+    }
+    _isSwitchingToFallback = true;
     try {
-      await fallback.open(
-        currentQuality,
-        position,
-        episodeNumber: widget.currentEpisode.episodeNumber,
+      final oldController = videoPlayerController;
+      final fallback = MediaKitPlayer(
+        resizeMode,
+        settings,
+        onPlaybackError: _onMpvPlaybackError,
       );
-      snackString("Switched to MPV decoder ($reason)");
-    } catch (e) {
-      snackString("Error switching to fallback decoder: $e");
-      if (mounted) {
-        Navigator.pop(context);
+      fallback.listenToPlayerStream();
+      setState(() {
+        videoPlayerController = fallback;
+        mediaSession.dispose();
+        mediaSession = MediaSessionManager(
+          player: fallback,
+          media: widget.media,
+          episode: widget.currentEpisode,
+        );
+        Future.microtask(mediaSession.initialize);
+      });
+      _attachPlayingAutoHideWorker();
+      oldController.disposeWithoutStoppingTorrent();
+      try {
+        await fallback.open(
+          currentQuality,
+          position,
+          episodeNumber: widget.currentEpisode.episodeNumber,
+        );
+        if (mounted) {
+          snackString("Switched to MPV decoder ($reason)");
+        }
+      } catch (e) {
+        if (mounted) {
+          snackString("Error switching to fallback decoder: $e");
+          Navigator.pop(context);
+        }
       }
+    } finally {
+      _isSwitchingToFallback = false;
     }
   }
 

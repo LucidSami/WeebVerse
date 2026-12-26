@@ -41,15 +41,36 @@ class VideoCacheManager {
   }
 
   /// Deletes a single MPV session directory safely without affecting other players.
+  /// Retries once briefly on Windows where libmpv may still be releasing file handles.
   Future<void> clearSessionCache(String? sessionDirPath) async {
     if (sessionDirPath == null || sessionDirPath.isEmpty) return;
-    try {
-      final dir = Directory(sessionDirPath);
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
+    final dir = Directory(sessionDirPath);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+        return;
+      } catch (e) {
+        if (Platform.isWindows && attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 250));
+          continue;
+        }
+        debugPrint('Error clearing MPV session cache ($sessionDirPath): $e');
+        return;
       }
-    } catch (e) {
-      debugPrint('Error clearing MPV session cache ($sessionDirPath): $e');
+    }
+  }
+
+  /// Returns available bytes safe for disk prefetching on Android (keeps >=512 MB free),
+  /// or `null` when unavailable on other platforms.
+  Future<int?> getAvailableDiskBytes() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final bytes = await _exoCacheChannel.invokeMethod<num>('getAvailableDiskBytes');
+      return bytes?.toInt();
+    } catch (_) {
+      return null;
     }
   }
 

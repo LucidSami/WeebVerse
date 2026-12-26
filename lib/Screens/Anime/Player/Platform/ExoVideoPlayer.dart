@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:weebverse/Functions/Function.dart';
 import 'package:weebverse/Preferences/IsarDataClasses/DefaultPlayerSettings/DefaultPlayerSettings.dart';
 import 'package:weebverse_extension_bridge/AddonManager.dart';
 import 'package:weebverse_extension_bridge/Engines/TorrentEngine/LibTorrentAddon.dart';
@@ -12,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:media_kit/media_kit.dart' show AudioTrack, SubtitleTrack;
 
+import '../SubtitleFetcher.dart';
 import 'BaseVideoPlayer.dart';
 
 /// Android Media3 (ExoPlayer) engine rendered onto a native `SurfaceView` via
@@ -43,6 +45,13 @@ class ExoVideoPlayer extends BaseVideoPlayer {
   bool _fallbackTriggered = false;
   v.Video? _lastVideo;
   String? _lastEpisodeNumber;
+  int _openGeneration = 0;
+  int _subSwitchGeneration = 0;
+  String? _subSessionId;
+  List<v.Track> _englishSubCandidates = const [];
+  final Set<String> _failedSubUris = {};
+  bool _manualSubSelected = false;
+  bool _autoFailoverRunning = false;
 
   int _boxFitToMode(BoxFit fit) {
     return switch (fit) {
@@ -201,6 +210,28 @@ class ExoVideoPlayer extends BaseVideoPlayer {
             updateSubtitleCues(lines, rawTop: topLines);
             break;
 
+          case 'subtitleError':
+            final failedOrig = event['originalUri']?.toString().trim();
+            final failedUri = event['uri']?.toString().trim();
+            final reason = event['reason']?.toString() ?? 'Subtitle error';
+            debugPrint('ExoPlayer subtitleError ($failedOrig / $failedUri): $reason');
+            if (failedOrig != null && failedOrig.isNotEmpty) {
+              _failedSubUris.add(v.canonicalSubtitleKey(failedOrig));
+            }
+            if (failedUri != null && failedUri.isNotEmpty) {
+              _failedSubUris.add(v.canonicalSubtitleKey(failedUri));
+            }
+            if (!_manualSubSelected &&
+                ((settings as PlayerSettings).showSubtitle == true)) {
+              unawaited(_tryNextEnglishSubtitleCandidate(_openGeneration));
+            } else {
+              currentSubtitleUri.value = null;
+              currentSubtitleLanguage.value = null;
+              clearSubtitles();
+              snackString('Subtitle failed to load');
+            }
+            break;
+
           case 'error':
             final code = event['code']?.toString() ?? 'UNKNOWN';
             final msg = event['message']?.toString() ?? 'ExoPlayer playback error';
@@ -230,31 +261,72 @@ class ExoVideoPlayer extends BaseVideoPlayer {
     Duration duration, {
     String? episodeNumber,
   }) async {
+    final gen = ++_openGeneration;
+    _subSwitchGeneration++;
     _lastVideo = video;
     _lastEpisodeNumber = episodeNumber;
     _fallbackTriggered = false;
+    _manualSubSelected = false;
+    _autoFailoverRunning = false;
+    _failedSubUris.clear();
     currentSubtitleUri.value = null;
     currentSubtitleLanguage.value = null;
     isBuffering.value = true;
     isCompleted.value = false;
     clearSubtitles();
 
+    final oldSubSession = _subSessionId;
+    _subSessionId = '${DateTime.now().microsecondsSinceEpoch}_$gen';
+    if (oldSubSession != null) {
+      unawaited(SubtitleFetcher.clearSessionDir(oldSubSession));
+    }
+
+    final showSub = (settings as PlayerSettings).showSubtitle;
+    _englishSubCandidates = showSub
+        ? BaseVideoPlayer.buildEnglishSubtitleCandidates(video.subtitles)
+        : const [];
+    subtitleSelectionInProgress = showSub && _englishSubCandidates.isNotEmpty;
+
+    final firstCandidate = _englishSubCandidates.isNotEmpty ? _englishSubCandidates.first : null;
+    final Future<ResolvedSubtitle?> firstSubFuture = (showSub && firstCandidate?.file != null)
+        ? SubtitleFetcher.fetchAndNormalize(
+            uri: firstCandidate!.file!.trim(),
+            label: firstCandidate.label,
+            videoUrl: video.url,
+            videoHeaders: video.headers,
+            sessionId: _subSessionId!,
+            timeout: const Duration(seconds: 4),
+          )
+        : Future.value(null);
+
     final resolvedUrl = await resolvePlaybackUrl(
       video,
       episodeNumber: episodeNumber,
     );
-    final channel = await _ensureChannel();
-    if (channel == null || _disposed) return;
+    ResolvedSubtitle? initialSub;
+    if (showSub && firstCandidate != null) {
+      try {
+        initialSub = await firstSubFuture;
+      } catch (_) {
+        initialSub = null;
+      }
+      if (initialSub == null) {
+        _failedSubUris.add(v.canonicalSubtitleKey(firstCandidate.file));
+      }
+    }
+    if (_disposed || gen != _openGeneration) return;
 
-    final showSub = (settings as PlayerSettings).showSubtitle;
-    final preferredSub = showSub
-        ? BaseVideoPlayer.selectPreferredExternalSubtitle(video.subtitles)
-        : null;
-    final sidecarSubs = preferredSub != null
+    final channel = await _ensureChannel();
+    if (channel == null || _disposed || gen != _openGeneration) return;
+
+    final sidecarSubs = initialSub != null
         ? [
             {
-              'uri': preferredSub.file!.trim(),
-              'label': preferredSub.label ?? 'Subtitle',
+              'uri': Uri.file(initialSub.localPath).toString(),
+              'originalUri': initialSub.originalUri,
+              'label': firstCandidate?.label ?? 'Subtitle',
+              'mimeType': initialSub.mimeType,
+              'language': ?initialSub.language,
             },
           ]
         : const <Map<String, String>>[];
@@ -287,9 +359,9 @@ class ExoVideoPlayer extends BaseVideoPlayer {
       mimeType = 'application/dash+xml';
     }
 
-    if (preferredSub != null) {
-      currentSubtitleUri.value = preferredSub.file!.trim();
-      currentSubtitleLanguage.value = preferredSub.label ?? 'Subtitle';
+    if (initialSub != null && firstCandidate != null) {
+      currentSubtitleUri.value = initialSub.originalUri;
+      currentSubtitleLanguage.value = firstCandidate.label ?? 'Subtitle';
     }
 
     await channel.invokeMethod('open', {
@@ -303,7 +375,94 @@ class ExoVideoPlayer extends BaseVideoPlayer {
       'audios': externalAudios,
     });
     if (!showSub) {
+      subtitleSelectionInProgress = false;
       await resetSubtitle();
+    } else if (initialSub != null) {
+      subtitleSelectionInProgress = false;
+    } else if (_englishSubCandidates.isNotEmpty) {
+      // Candidate #1 failed or timed out; failover asynchronously without stalling playback.
+      unawaited(_tryNextEnglishSubtitleCandidate(gen));
+    } else {
+      subtitleSelectionInProgress = false;
+    }
+  }
+
+  Future<void> _tryNextEnglishSubtitleCandidate(int openGen) async {
+    if (_disposed ||
+        openGen != _openGeneration ||
+        _manualSubSelected ||
+        _autoFailoverRunning) {
+      return;
+    }
+    _autoFailoverRunning = true;
+    subtitleSelectionInProgress = true;
+    try {
+      final video = _lastVideo;
+      final sessionId = _subSessionId;
+      if (video == null || sessionId == null) return;
+
+      for (final candidate in _englishSubCandidates.take(10)) {
+        if (_disposed || openGen != _openGeneration || _manualSubSelected) {
+          return;
+        }
+        final origUri = candidate.file?.trim() ?? '';
+        final key = v.canonicalSubtitleKey(origUri);
+        if (origUri.isEmpty || _failedSubUris.contains(key)) continue;
+
+        final resolved = await SubtitleFetcher.fetchAndNormalize(
+          uri: origUri,
+          label: candidate.label,
+          videoUrl: video.url,
+          videoHeaders: video.headers,
+          sessionId: sessionId,
+          timeout: const Duration(seconds: 7),
+        );
+        if (_disposed || openGen != _openGeneration || _manualSubSelected) {
+          return;
+        }
+        if (resolved == null) {
+          _failedSubUris.add(key);
+          continue;
+        }
+
+        final label = candidate.label ?? 'Subtitle';
+        currentSubtitleUri.value = resolved.originalUri;
+        currentSubtitleLanguage.value = label;
+        final ch = await _ensureChannel();
+        if (_disposed || openGen != _openGeneration || _manualSubSelected) {
+          return;
+        }
+        await ch?.invokeMethod('setSubtitle', {
+          'uri': Uri.file(resolved.localPath).toString(),
+          'originalUri': resolved.originalUri,
+          'language': label,
+          'isUri': true,
+          'mimeType': resolved.mimeType,
+          'langCode': ?resolved.language,
+        });
+        return;
+      }
+
+      // All external English candidates failed -> fallback to embedded English track if available.
+      final embeddedEng =
+          BaseVideoPlayer.selectPreferredEmbeddedEnglishTrack(subtitles);
+      if (embeddedEng != null &&
+          !_disposed &&
+          openGen == _openGeneration &&
+          !_manualSubSelected) {
+        currentSubtitleUri.value = embeddedEng.id;
+        currentSubtitleLanguage.value =
+            embeddedEng.title ?? embeddedEng.language ?? 'English';
+        final ch = await _ensureChannel();
+        await ch?.invokeMethod('setSubtitle', {
+          'uri': embeddedEng.id,
+          'language': currentSubtitleLanguage.value ?? 'English',
+          'isUri': false,
+        });
+      }
+    } finally {
+      _autoFailoverRunning = false;
+      subtitleSelectionInProgress = false;
     }
   }
 
@@ -383,18 +542,75 @@ class ExoVideoPlayer extends BaseVideoPlayer {
 
   @override
   Future<void> setSubtitle(String subtitleUri, String language, bool isUri) async {
-    currentSubtitleUri.value = subtitleUri;
-    currentSubtitleLanguage.value = language;
-    final ch = await _ensureChannel();
-    await ch?.invokeMethod('setSubtitle', {
-      'uri': subtitleUri,
-      'language': language,
-      'isUri': isUri,
-    });
+    final switchGen = ++_subSwitchGeneration;
+    _manualSubSelected = true;
+    subtitleSelectionInProgress = false;
+    final cleanUri = subtitleUri.trim();
+    if (cleanUri.isEmpty) return;
+
+    if (!isUri) {
+      currentSubtitleUri.value = cleanUri;
+      currentSubtitleLanguage.value = language;
+      final ch = await _ensureChannel();
+      await ch?.invokeMethod('setSubtitle', {
+        'uri': cleanUri,
+        'language': language,
+        'isUri': false,
+      });
+      return;
+    }
+
+    final sessionId =
+        _subSessionId ??= '${DateTime.now().microsecondsSinceEpoch}_$_openGeneration';
+    final resolved = await SubtitleFetcher.fetchAndNormalize(
+      uri: cleanUri,
+      label: language,
+      videoUrl: _lastVideo?.url,
+      videoHeaders: _lastVideo?.headers,
+      sessionId: sessionId,
+    );
+    if (_disposed || switchGen != _subSwitchGeneration) return;
+
+    if (resolved != null) {
+      currentSubtitleUri.value = cleanUri;
+      currentSubtitleLanguage.value = language;
+      final ch = await _ensureChannel();
+      await ch?.invokeMethod('setSubtitle', {
+        'uri': Uri.file(resolved.localPath).toString(),
+        'originalUri': cleanUri,
+        'language': language,
+        'isUri': true,
+        'mimeType': resolved.mimeType,
+        'langCode': ?resolved.language,
+      });
+      return;
+    }
+
+    // Android content:// URIs cannot be read via dart:io File; pass directly to Media3.
+    if (cleanUri.toLowerCase().startsWith('content://')) {
+      currentSubtitleUri.value = cleanUri;
+      currentSubtitleLanguage.value = language;
+      final ch = await _ensureChannel();
+      await ch?.invokeMethod('setSubtitle', {
+        'uri': cleanUri,
+        'originalUri': cleanUri,
+        'language': language,
+        'isUri': true,
+      });
+      return;
+    }
+
+    currentSubtitleUri.value = null;
+    currentSubtitleLanguage.value = null;
+    clearSubtitles();
+    snackString('Subtitle failed to load');
   }
 
   @override
   Future<void> resetSubtitle() async {
+    _subSwitchGeneration++;
+    _manualSubSelected = true;
+    subtitleSelectionInProgress = false;
     currentSubtitleUri.value = null;
     currentSubtitleLanguage.value = null;
     clearSubtitles();
@@ -430,6 +646,9 @@ class ExoVideoPlayer extends BaseVideoPlayer {
     } catch (_) {}
     _methodChannel = null;
     _eventChannel = null;
+    final subSession = _subSessionId;
+    _subSessionId = null;
+    unawaited(SubtitleFetcher.clearSessionDir(subSession));
     scheduleTorrentCleanup();
     // Native WeebVerseExoPlayerView.dispose() removes ONLY this player's session keys,
     // preventing races with a newly pushed episode player.

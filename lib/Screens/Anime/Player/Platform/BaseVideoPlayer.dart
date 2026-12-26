@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:weebverse_extension_bridge/AddonManager.dart';
 import 'package:weebverse_extension_bridge/Engines/TorrentEngine/LibTorrentAddon.dart';
 import 'package:weebverse_extension_bridge/Models/Video.dart' as v;
@@ -99,20 +100,54 @@ abstract class BaseVideoPlayer extends GetxController {
     return f != null && f.isNotEmpty && int.tryParse(f) == null;
   }
 
-  /// Picks at most one preferred external subtitle track to attach at player open
-  /// so multi-host aggregators with 50–200+ subtitles don't stall playback startup.
-  static v.Track? selectPreferredExternalSubtitle(List<v.Track>? tracks) {
-    if (tracks == null || tracks.isEmpty) return null;
+  /// Builds an ordered, deduplicated list of external English subtitle
+  /// candidates (non-sign/non-song English first, then remaining English tracks)
+  /// for automatic failover when a subtitle host fails or returns invalid data.
+  static List<v.Track> buildEnglishSubtitleCandidates(List<v.Track>? tracks) {
+    if (tracks == null || tracks.isEmpty) return const [];
     final externalTracks = tracks.where(_isExternalTrack).toList();
-    if (externalTracks.isEmpty) return null;
+    if (externalTracks.isEmpty) return const [];
 
-    return externalTracks.firstWhereOrNull((element) {
-          final label = (element.label ?? '').toLowerCase().trim();
-          return isEnglishTrack(element) &&
-              !label.contains('sign') &&
-              !label.contains('song');
+    final primary = <v.Track>[];
+    final secondary = <v.Track>[];
+    final seen = <String>{};
+    for (final track in externalTracks) {
+      if (!isEnglishTrack(track)) continue;
+      final key = v.canonicalSubtitleKey(track.file);
+      if (key.isEmpty || !seen.add(key)) continue;
+      final label = (track.label ?? '').toLowerCase().trim();
+      if (!label.contains('sign') && !label.contains('song')) {
+        primary.add(track);
+      } else {
+        secondary.add(track);
+      }
+    }
+    return [...primary, ...secondary];
+  }
+
+  /// Picks the preferred external English subtitle track to try first.
+  static v.Track? selectPreferredExternalSubtitle(List<v.Track>? tracks) {
+    final candidates = buildEnglishSubtitleCandidates(tracks);
+    return candidates.isNotEmpty ? candidates.first : null;
+  }
+
+  /// Selects the best embedded English subtitle track from already-probed player tracks.
+  static SubtitleTrack? selectPreferredEmbeddedEnglishTrack(
+    List<SubtitleTrack> tracks,
+  ) {
+    final embedded = tracks.where(
+      (t) => t != SubtitleTrack.auto() && t != SubtitleTrack.no() && !t.uri && !t.data,
+    );
+    bool isEng(SubtitleTrack t) => isEnglishSubtitleMeta(
+          label: t.title,
+          lang: t.language,
+          uri: null,
+        );
+    return embedded.firstWhereOrNull((t) {
+          final lower = (t.title ?? '').toLowerCase();
+          return isEng(t) && !lower.contains('sign') && !lower.contains('song');
         }) ??
-        externalTracks.firstWhereOrNull(isEnglishTrack);
+        embedded.firstWhereOrNull(isEng);
   }
 
   /// Orders subtitles with English non-sign tracks first, then other English
@@ -139,6 +174,7 @@ abstract class BaseVideoPlayer extends GetxController {
   Rx<double> currentSpeed = 1.0.obs;
   Rx<String?> currentSubtitleLanguage = Rx<String?>(null);
   Rx<String?> currentSubtitleUri = Rx<String?>(null);
+  bool subtitleSelectionInProgress = false;
   Rx<double> videoFps = 0.0.obs;
   RxBool isResolvingTorrent = false.obs;
 
@@ -241,7 +277,20 @@ abstract class BaseVideoPlayer extends GetxController {
     } catch (_) {}
   }
 
+  bool _skipTorrentCleanupOnDispose = false;
+
+  @protected
+  bool get shouldStopTorrentOnDispose => !_skipTorrentCleanupOnDispose;
+
+  /// Disposes this player instance while handing an active stream off to a
+  /// fallback engine (e.g. ExoPlayer -> MPV) so torrents are not killed.
+  void disposeWithoutStoppingTorrent() {
+    _skipTorrentCleanupOnDispose = true;
+    dispose();
+  }
+
   void scheduleTorrentCleanup() {
+    if (!shouldStopTorrentOnDispose) return;
     unawaited(stopTorrentImmediately());
   }
 }

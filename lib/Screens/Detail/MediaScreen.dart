@@ -96,6 +96,11 @@ class MediaInfoPageState extends State<MediaInfoPage> {
           if (_viewModel.cacheMediaData != null) {
             SimklSyncManager.instance.applyToMedia(_viewModel.cacheMediaData!);
           }
+        } else {
+          TrackSyncManager.instance.applyToMedia(mediaData);
+          if (_viewModel.cacheMediaData != null) {
+            TrackSyncManager.instance.applyToMedia(_viewModel.cacheMediaData!);
+          }
         }
         if (mounted) {
           setState(() {});
@@ -144,23 +149,14 @@ class MediaInfoPageState extends State<MediaInfoPage> {
     if (widget.mediaData.simkl) {
       SimklSyncManager.instance.applyToMedia(enriched);
     } else {
+      TrackSyncManager.instance.applyToMedia(enriched);
       final isAnime = widget.mediaData.anime != null;
-      final recent = TrackSyncManager.instance.getRecentProgress(enriched.id, isAnime: isAnime) ??
-          (enriched.idMAL != null
-              ? TrackSyncManager.instance.getRecentProgress(enriched.idMAL!, isAnime: isAnime)
-              : null) ??
-          (enriched.idAnilist != null
-              ? TrackSyncManager.instance.getRecentProgress(enriched.idAnilist!, isAnime: isAnime)
-              : null);
-      if (recent != null && recent > (enriched.userProgress ?? -1)) {
-        enriched.userProgress = recent;
-      }
       final cachedUserMedia = TrackSyncManager.instance.getUserMedia(enriched.id, isAnime: isAnime);
-      if (cachedUserMedia != null && cachedUserMedia.userStatus != null) {
+      if (cachedUserMedia != null &&
+          cachedUserMedia.userStatus != null &&
+          enriched.userStatus == null) {
         enriched.userStatus = cachedUserMedia.userStatus;
-        if ((cachedUserMedia.userProgress ?? 0) > (enriched.userProgress ?? 0)) {
-          enriched.userProgress = cachedUserMedia.userProgress;
-        }
+        enriched.userProgress ??= cachedUserMedia.userProgress;
       }
     }
     if (mounted) {

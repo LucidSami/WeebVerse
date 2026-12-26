@@ -365,11 +365,19 @@ void detectTachiyomiUpdates(
   final repoByPkg = <String, PackagedSource>{};
   final repoByName = <String, PackagedSource>{};
 
+  void putIfNewer(Map<String, PackagedSource> map, String key, PackagedSource s) {
+    final existing = map[key];
+    if (existing == null ||
+        ext.compareVersions(s.version ?? '0', existing.version ?? '0') > 0) {
+      map[key] = s;
+    }
+  }
+
   for (final s in available) {
     if (s is PackagedSource) {
-      if (s.id != null && s.id!.isNotEmpty) repoById[s.id!] = s;
-      if (s.pkgName != null && s.pkgName!.isNotEmpty) repoByPkg[s.pkgName!] = s;
-      if (s.name != null && s.name!.isNotEmpty) repoByName[s.name!] = s;
+      if (s.id != null && s.id!.isNotEmpty) putIfNewer(repoById, s.id!, s);
+      if (s.pkgName != null && s.pkgName!.isNotEmpty) putIfNewer(repoByPkg, s.pkgName!, s);
+      if (s.name != null && s.name!.isNotEmpty) putIfNewer(repoByName, s.name!.toLowerCase(), s);
     }
   }
 
@@ -381,7 +389,7 @@ void detectTachiyomiUpdates(
 
     final repo = (inst.pkgName != null && inst.pkgName!.isNotEmpty ? repoByPkg[inst.pkgName!] : null) ??
         (inst.id != null && inst.id!.isNotEmpty ? repoById[inst.id!] : null) ??
-        (inst.name != null && inst.name!.isNotEmpty ? repoByName[inst.name!] : null);
+        (inst.name != null && inst.name!.isNotEmpty ? repoByName[inst.name!.toLowerCase()] : null);
     if (repo == null) continue;
 
     final hasUpdate =

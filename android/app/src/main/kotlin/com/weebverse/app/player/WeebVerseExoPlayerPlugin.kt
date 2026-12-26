@@ -79,6 +79,14 @@ class WeebVerseExoPlayerPlugin : FlutterPlugin, ActivityAware, MethodChannel.Met
                     }
                 }
             }
+            "getAvailableDiskBytes" -> {
+                scope.launch {
+                    val bytes = ExoVideoCache.availableBytesForPrefetch(ctx)
+                    withContext(Dispatchers.Main) {
+                        result.success(bytes)
+                    }
+                }
+            }
             "clearCache" -> {
                 scope.launch {
                     ExoVideoCache.clearCache(ctx, onlyIfNoActivePlayers = true)

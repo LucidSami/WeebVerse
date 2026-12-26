@@ -104,10 +104,16 @@ class MalHomeScreen extends BaseHomeScreen {
       return;
     }
     try {
-      final res = await Mal.query!.initHomePage(force: force);
+      final malQueries = Mal.query as MalQueries?;
+      final res = await malQueries?.initHomePage(force: force);
       if (res != null && res.isNotEmpty) {
-        if (force) {
-          TrackSyncManager.instance.clearRecentOverrides();
+        if (force && (malQueries?.lastHomePageWasFromNetwork ?? false)) {
+          final cutoff = malQueries?.lastHomePageFetchStartedAt;
+          if (cutoff != null) {
+            TrackSyncManager.instance.clearRecentOverridesBefore(cutoff);
+          } else {
+            TrackSyncManager.instance.clearRecentOverrides();
+          }
         }
         _setMediaList(res);
       } else if (animeContinue.value == null) {

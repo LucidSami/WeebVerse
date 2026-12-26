@@ -89,6 +89,9 @@ class AnilistQueries extends Queries {
   Future<Media?> mediaDetails(Media media, {bool force = false}) =>
       _mediaDetails(media, force: force);
 
+  bool lastHomePageWasFromNetwork = false;
+  DateTime? lastHomePageFetchStartedAt;
+
   @override
   Future<Map<String, List<Media>>> initHomePage({bool force = false}) =>
       _initHomePage(force: force);

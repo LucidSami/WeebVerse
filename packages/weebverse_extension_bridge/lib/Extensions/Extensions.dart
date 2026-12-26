@@ -480,15 +480,19 @@ abstract class Extension {
     }
 
     final all = <Source>[];
-    final seen = <String>{};
+    final indexByKey = <String, int>{};
 
     for (final repo in repos) {
       try {
         final repoSources = await fetchRepo(repo, type);
         for (final src in repoSources) {
           final key = _dedupeKey(src);
-          if (seen.add(key)) {
+          final existingIdx = indexByKey[key];
+          if (existingIdx == null) {
+            indexByKey[key] = all.length;
             all.add(src);
+          } else if (compareVersions(src.version ?? '0', all[existingIdx].version ?? '0') > 0) {
+            all[existingIdx] = src;
           }
         }
       } catch (e) {

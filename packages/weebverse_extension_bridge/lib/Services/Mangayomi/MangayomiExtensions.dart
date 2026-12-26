@@ -321,8 +321,23 @@ class MangayomiExtensions extends Extension {
   void detectUpdates(List<Source> available, ItemType type) {
     final installed = _loadInstalled(type);
 
-    final repoMap = {for (var s in available) s.id: s};
-    final repoByName = {for (var s in available) if (s.name != null && s.name!.isNotEmpty) s.name!.toLowerCase(): s};
+    final repoMap = <String?, Source>{};
+    final repoByName = <String, Source>{};
+    for (final s in available) {
+      final existingId = repoMap[s.id];
+      if (existingId == null ||
+          compareVersions(s.version ?? "0", existingId.version ?? "0") > 0) {
+        repoMap[s.id] = s;
+      }
+      if (s.name != null && s.name!.isNotEmpty) {
+        final key = s.name!.toLowerCase();
+        final existingName = repoByName[key];
+        if (existingName == null ||
+            compareVersions(s.version ?? "0", existingName.version ?? "0") > 0) {
+          repoByName[key] = s;
+        }
+      }
+    }
 
     bool changed = false;
 

@@ -94,7 +94,11 @@ class WeebVerseExoPlayerView(
     private var activeExternalSubtitle: MediaItem.SubtitleConfiguration? = null
     @Volatile
     private var activeExternalSubtitleUri: String? = null
+    @Volatile
+    private var activeExternalSubtitleOriginalUri: String? = null
+    private var activeExternalSubtitleLabel: String? = null
     private var pendingExternalSubtitleUri: String? = null
+    private var pendingExternalSubtitleLabel: String? = null
     private var mimeFallbackAttempted = false
     private var subtitleStripFallbackAttempted = false
     private val externalAudios = mutableListOf<Pair<String, String>>() // uri -> label
@@ -274,7 +278,10 @@ class WeebVerseExoPlayerView(
                 val uri = call.argument<String>("uri") ?: ""
                 val language = call.argument<String>("language") ?: ""
                 val isUri = call.argument<Boolean>("isUri") ?: false
-                selectSubtitle(uri, language, isUri)
+                val mimeType = call.argument<String>("mimeType")
+                val langCode = call.argument<String>("langCode")
+                val originalUri = call.argument<String>("originalUri")
+                selectSubtitle(uri, language, isUri, mimeType, langCode, originalUri)
                 result.success(null)
             }
             "resetSubtitle" -> {
@@ -309,7 +316,7 @@ class WeebVerseExoPlayerView(
         val previousUrl = currentUrl
         val previousSession = currentSessionId
         stopEpisodePrefetcher(joinTimeoutMs = 250L)
-        if (previousSession != null && (previousUrl != url || previousUrl == null)) {
+        if (previousSession != null && previousUrl != url) {
             // Evict only the previous episode's session keys (including HLS/DASH segments)
             ExoVideoCache.removeSessionAsync(context, previousSession)
             currentSessionId = ExoVideoCache.newSessionId()
@@ -339,16 +346,25 @@ class WeebVerseExoPlayerView(
 
         activeExternalSubtitle = null
         activeExternalSubtitleUri = null
+        activeExternalSubtitleOriginalUri = null
+        activeExternalSubtitleLabel = null
         pendingExternalSubtitleUri = null
+        pendingExternalSubtitleLabel = null
         if (subsRaw != null) {
             for (item in subsRaw) {
                 val map = item as? Map<*, *> ?: continue
                 val subUri = (map["uri"] ?: map["file"])?.toString()?.trim() ?: continue
                 if (subUri.isEmpty()) continue
                 val label = (map["label"] ?: map["title"])?.toString()?.trim() ?: "Subtitle"
-                activeExternalSubtitle = buildSubtitleConfig(subUri, label)
+                val explicitMime = map["mimeType"]?.toString()?.trim()
+                val langCode = map["language"]?.toString()?.trim()
+                val origUri = map["originalUri"]?.toString()?.trim() ?: subUri
+                activeExternalSubtitle = buildSubtitleConfig(subUri, label, explicitMime, langCode)
                 activeExternalSubtitleUri = subUri
+                activeExternalSubtitleOriginalUri = origUri
+                activeExternalSubtitleLabel = label
                 pendingExternalSubtitleUri = subUri
+                pendingExternalSubtitleLabel = label
                 break
             }
         }
@@ -494,17 +510,22 @@ class WeebVerseExoPlayerView(
                 if (isDisposed) return
                 applyDetectedVideoFrameRate(player)
                 val pendingUri = pendingExternalSubtitleUri
+                val pendingLabel = pendingExternalSubtitleLabel
                 if (!pendingUri.isNullOrBlank()) {
                     val matched = tracks.groups
                         .asSequence()
                         .filter { it.type == C.TRACK_TYPE_TEXT }
                         .firstNotNullOfOrNull { group ->
                             (0 until group.length).firstOrNull { idx ->
-                                group.getTrackFormat(idx).id == pendingUri
+                                val fmt = group.getTrackFormat(idx)
+                                fmt.id == pendingUri ||
+                                    fmt.id?.endsWith(pendingUri) == true ||
+                                    (!pendingLabel.isNullOrBlank() && fmt.label.equals(pendingLabel, ignoreCase = true))
                             }?.let { idx -> group.mediaTrackGroup to idx }
                         }
                     if (matched != null) {
                         pendingExternalSubtitleUri = null
+                        pendingExternalSubtitleLabel = null
                         trackSelector?.let { sel ->
                             sel.parameters = sel.buildUponParameters()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -583,17 +604,22 @@ class WeebVerseExoPlayerView(
                     .mapNotNull { it.message }
                     .joinToString(" ")
 
-                // Recovery 1: strip broken external subtitle and retry playback cleanly
+                // Recovery 1: strip broken external subtitle, save playback, and notify Dart to auto-switch.
                 if (url != null && activeExternalSubtitle != null && !subtitleStripFallbackAttempted &&
                     (isParsingErr || isIoErr ||
                         causeText.contains("Subtitle", ignoreCase = true) ||
                         causeText.contains("Clipping", ignoreCase = true) ||
                         causeText.contains("Merging", ignoreCase = true))
                 ) {
+                    val failedSubUri = activeExternalSubtitleUri
+                    val failedOriginalUri = activeExternalSubtitleOriginalUri ?: failedSubUri
                     subtitleStripFallbackAttempted = true
                     activeExternalSubtitle = null
                     activeExternalSubtitleUri = null
+                    activeExternalSubtitleOriginalUri = null
+                    activeExternalSubtitleLabel = null
                     pendingExternalSubtitleUri = null
+                    pendingExternalSubtitleLabel = null
                     val isLocalhost = isLocalhostUrl(url)
                     val effectiveHeaders = if (isLocalhost) {
                         currentHeaders.filterKeys { !it.equals("Accept-Encoding", ignoreCase = true) }
@@ -611,6 +637,14 @@ class WeebVerseExoPlayerView(
                     player.setMediaSource(source, pos)
                     player.prepare()
                     player.playWhenReady = wasPlaying
+                    eventSink?.success(
+                        mapOf(
+                            "type" to "subtitleError",
+                            "uri" to (failedSubUri ?: ""),
+                            "originalUri" to (failedOriginalUri ?: ""),
+                            "reason" to causeText.ifBlank { error.errorCodeName },
+                        ),
+                    )
                     return
                 }
 
@@ -646,7 +680,9 @@ class WeebVerseExoPlayerView(
                     code == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                     code == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
                     code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-                    code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                    code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                    code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
+                    code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
                 if (!isRendererErr) {
                     hadNetworkError = true
                     isPlayerBuffering = false
@@ -756,21 +792,55 @@ class WeebVerseExoPlayerView(
         return builder.build()
     }
 
-    private fun buildSubtitleConfig(uri: String, label: String): MediaItem.SubtitleConfiguration {
-        val lower = uri.lowercase().substringBefore('?')
+    private fun sniffLocalSubtitleMime(uri: String): String? {
+        return try {
+            val parsed = Uri.parse(uri)
+            val path = if (parsed.scheme.equals("file", ignoreCase = true)) parsed.path else uri
+            if (path.isNullOrBlank()) return null
+            val file = java.io.File(path)
+            if (!file.exists() || !file.isFile) return null
+            val buf = ByteArray(512)
+            val read = file.inputStream().use { it.read(buf) }
+            if (read <= 0) return null
+            val head = String(buf, 0, read, Charsets.UTF_8).trimStart('\uFEFF').trim()
+            val upper = head.uppercase()
+            when {
+                upper.contains("WEBVTT") -> MimeTypes.TEXT_VTT
+                upper.contains("[SCRIPT INFO]") || upper.contains("[EVENTS]") || upper.contains("DIALOGUE:") -> MimeTypes.TEXT_SSA
+                upper.contains("<TT") -> MimeTypes.APPLICATION_TTML
+                else -> MimeTypes.APPLICATION_SUBRIP
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun buildSubtitleConfig(
+        uri: String,
+        label: String,
+        explicitMimeType: String? = null,
+        language: String? = null,
+    ): MediaItem.SubtitleConfiguration {
+        val cleanPath = uri.lowercase().substringBefore('#').substringBefore('?')
         val mime = when {
-            lower.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-            lower.endsWith(".ass") || lower.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-            lower.endsWith(".ttml") -> MimeTypes.APPLICATION_TTML
+            !explicitMimeType.isNullOrBlank() -> explicitMimeType.trim()
+            cleanPath.endsWith(".vtt") || cleanPath.endsWith(".webvtt") -> MimeTypes.TEXT_VTT
+            cleanPath.endsWith(".ass") || cleanPath.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            cleanPath.endsWith(".ttml") || cleanPath.endsWith(".dfxp") || cleanPath.endsWith(".xml") -> MimeTypes.APPLICATION_TTML
+            cleanPath.endsWith(".srt") || cleanPath.endsWith(".sbv") -> MimeTypes.APPLICATION_SUBRIP
+            uri.startsWith("file://", ignoreCase = true) -> sniffLocalSubtitleMime(uri) ?: MimeTypes.APPLICATION_SUBRIP
             else -> MimeTypes.APPLICATION_SUBRIP
         }
         val cleanLabel = label.ifBlank { "Subtitle" }
-        return MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
+        val builder = MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
             .setId(uri)
             .setMimeType(mime)
             .setLabel(cleanLabel)
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-            .build()
+        if (!language.isNullOrBlank()) {
+            builder.setLanguage(language.trim())
+        }
+        return builder.build()
     }
 
     private fun buildHttpFactory(
@@ -781,10 +851,14 @@ class WeebVerseExoPlayerView(
             .connectTimeout(if (isLocalhost) 15L else 25L, TimeUnit.SECONDS)
             .readTimeout(if (isLocalhost) 120L else 45L, TimeUnit.SECONDS)
             .writeTimeout(30L, TimeUnit.SECONDS)
-            .addInterceptor { chain ->
+            .addNetworkInterceptor { chain ->
                 val req = chain.request()
                 val activeSub = activeExternalSubtitleUri
-                if (activeSub != null && req.url.toString() == activeSub) {
+                if (activeSub != null &&
+                    !activeSub.startsWith("file://", ignoreCase = true) &&
+                    (req.url.toString() == activeSub ||
+                        req.url.host.equals(runCatching { Uri.parse(activeSub).host }.getOrNull(), ignoreCase = true))
+                ) {
                     val videoHost = currentUrl?.let { runCatching { Uri.parse(it).host }.getOrNull() }
                     val subHost = req.url.host
                     if (!videoHost.isNullOrBlank() && !videoHost.equals(subHost, ignoreCase = true)) {
@@ -793,7 +867,7 @@ class WeebVerseExoPlayerView(
                             .removeHeader("Origin")
                             .removeHeader("Cookie")
                             .build()
-                        return@addInterceptor chain.proceed(cleanedReq)
+                        return@addNetworkInterceptor chain.proceed(cleanedReq)
                     }
                 }
                 chain.proceed(req)
@@ -1296,12 +1370,20 @@ class WeebVerseExoPlayerView(
         connectivityManager = null
     }
 
-    private fun selectSubtitle(uri: String, language: String, isUri: Boolean) {
+    private fun selectSubtitle(
+        uri: String,
+        language: String,
+        isUri: Boolean,
+        explicitMimeType: String? = null,
+        langCode: String? = null,
+        originalUri: String? = null,
+    ) {
         val player = exoPlayer ?: return
         val selector = trackSelector ?: return
 
         if (embeddedTextTracks.containsKey(uri)) {
             pendingExternalSubtitleUri = null
+            pendingExternalSubtitleLabel = null
             val (group, trackIndex) = embeddedTextTracks[uri]!!
             selector.parameters = selector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -1314,6 +1396,7 @@ class WeebVerseExoPlayerView(
         if (isUri && uri.isNotBlank()) {
             val cleanUri = uri.trim()
             val cleanLang = language.trim()
+            val cleanOrig = originalUri?.trim().takeUnless { it.isNullOrEmpty() } ?: cleanUri
             val alreadyActive = activeExternalSubtitle?.uri?.toString() == cleanUri
             if (!alreadyActive && currentUrl != null) {
                 val isLocalhost = isLocalhostUrl(currentUrl!!)
@@ -1324,9 +1407,12 @@ class WeebVerseExoPlayerView(
                 }
                 val factory = buildMediaSourceFactory(isLocalhost, effectiveHeaders)
                 subtitleStripFallbackAttempted = false
-                activeExternalSubtitle = buildSubtitleConfig(cleanUri, cleanLang)
+                activeExternalSubtitle = buildSubtitleConfig(cleanUri, cleanLang, explicitMimeType, langCode)
                 activeExternalSubtitleUri = cleanUri
+                activeExternalSubtitleOriginalUri = cleanOrig
+                activeExternalSubtitleLabel = cleanLang
                 pendingExternalSubtitleUri = cleanUri
+                pendingExternalSubtitleLabel = cleanLang
                 val pos = player.currentPosition
                 val wasPlaying = player.playWhenReady
                 val source = buildCompositeMediaSource(
@@ -1341,6 +1427,7 @@ class WeebVerseExoPlayerView(
                 player.playWhenReady = wasPlaying
             } else {
                 pendingExternalSubtitleUri = null
+                pendingExternalSubtitleLabel = null
             }
 
             // Prefer exact match in current TrackGroups (by id/uri/label) over truncated language string.
@@ -1351,6 +1438,7 @@ class WeebVerseExoPlayerView(
                     (0 until group.length).firstOrNull { idx ->
                         val fmt = group.getTrackFormat(idx)
                         fmt.id == cleanUri ||
+                            fmt.id?.endsWith(cleanUri) == true ||
                             (cleanLang.isNotEmpty() && fmt.label.equals(cleanLang, ignoreCase = true))
                     }?.let { idx -> group.mediaTrackGroup to idx }
                 }
@@ -1360,6 +1448,7 @@ class WeebVerseExoPlayerView(
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             if (matchedGroup != null) {
                 pendingExternalSubtitleUri = null
+                pendingExternalSubtitleLabel = null
                 builder.addOverride(TrackSelectionOverride(matchedGroup.first, matchedGroup.second))
             } else if (cleanLang.isNotBlank()) {
                 builder.setPreferredTextLanguage(cleanLang)

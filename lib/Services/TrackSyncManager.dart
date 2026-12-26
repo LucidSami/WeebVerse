@@ -21,13 +21,15 @@ class _TrackSnapshot {
   final String? status;
   final int? score;
   final bool deleted;
+  final DateTime timestamp;
 
-  const _TrackSnapshot({
+  _TrackSnapshot({
     this.progress,
     this.status,
     this.score,
     this.deleted = false,
-  });
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now();
 
   void applyTo(Media target) {
     if (deleted) {
@@ -58,6 +60,7 @@ class TrackSyncManager {
   final Map<String, int> _malToAnilistIdMap = {};
   final Map<String, int> _anilistToMalIdMap = {};
   final Map<String, int> _recentProgressMap = {};
+  final Map<String, DateTime> _recentProgressTimestamps = {};
   final Map<String, _TrackSnapshot> _recentSnapshots = {};
   final Map<String, Media> _userMediaCache = {};
   final Map<String, Future<bool>> _inFlightProgressSyncs = {};
@@ -148,9 +151,52 @@ class TrackSyncManager {
 
   void clearRecentOverrides() {
     _recentProgressMap.clear();
+    _recentProgressTimestamps.clear();
     _recentSnapshots.clear();
     _recentCompletedSyncs.clear();
     _inFlightProgressSyncs.clear();
+  }
+
+  /// Clears only local overrides recorded before [cutoff], preserving any
+  /// progress syncs that started/completed while a remote refresh was in flight.
+  void clearRecentOverridesBefore(DateTime cutoff) {
+    _recentSnapshots.removeWhere((_, snap) => !snap.timestamp.isAfter(cutoff));
+    _recentProgressTimestamps.removeWhere((key, ts) {
+      if (!ts.isAfter(cutoff)) {
+        _recentProgressMap.remove(key);
+        return true;
+      }
+      return false;
+    });
+    _recentProgressMap.removeWhere((key, _) => !_recentProgressTimestamps.containsKey(key));
+    _recentCompletedSyncs.removeWhere((_, entry) => !entry.timestamp.isAfter(cutoff));
+  }
+
+  /// Overlays a local snapshot only if it was recorded after [cutoff].
+  void applyToMediaIfNewerThan(Media media, DateTime cutoff) {
+    if (media.simkl) return;
+    final isAnime = _isMediaAnime(media);
+    final snap = _recentSnapshots[_typedKey(media.id, isAnime)] ??
+        (media.idMAL != null
+            ? _recentSnapshots[_typedKey(media.idMAL!, isAnime)]
+            : null) ??
+        (media.idAnilist != null
+            ? _recentSnapshots[_typedKey(media.idAnilist!, isAnime)]
+            : null);
+    if (snap != null && snap.timestamp.isAfter(cutoff)) {
+      snap.applyTo(media);
+      return;
+    }
+    for (final id in [media.id, media.idMAL, media.idAnilist]) {
+      if (id == null || id <= 0) continue;
+      final key = _typedKey(id, isAnime);
+      final ts = _recentProgressTimestamps[key];
+      final recent = _recentProgressMap[key];
+      if (ts != null && recent != null && ts.isAfter(cutoff)) {
+        media.userProgress = recent;
+        return;
+      }
+    }
   }
 
   /// Overlays the most recent local mutation snapshot (progress, status, score,
@@ -223,6 +269,7 @@ class TrackSyncManager {
   void recordProgress(int mediaId, int progress, {bool isAnime = true}) {
     final key = _typedKey(mediaId, isAnime);
     _recentProgressMap[key] = progress;
+    _recentProgressTimestamps[key] = DateTime.now();
     final cached = _userMediaCache[key];
     if (cached != null) {
       cached.userProgress = progress;
@@ -436,12 +483,19 @@ class TrackSyncManager {
   }
 
   void _recordResolvedIdsProgress(Media media, int progress, bool isAnime) {
-    _recentProgressMap[_typedKey(media.id, isAnime)] = progress;
+    final now = DateTime.now();
+    final k1 = _typedKey(media.id, isAnime);
+    _recentProgressMap[k1] = progress;
+    _recentProgressTimestamps[k1] = now;
     if (media.idMAL != null && media.idMAL! > 0) {
-      _recentProgressMap[_typedKey(media.idMAL!, isAnime)] = progress;
+      final k2 = _typedKey(media.idMAL!, isAnime);
+      _recentProgressMap[k2] = progress;
+      _recentProgressTimestamps[k2] = now;
     }
     if (media.idAnilist != null && media.idAnilist! > 0) {
-      _recentProgressMap[_typedKey(media.idAnilist!, isAnime)] = progress;
+      final k3 = _typedKey(media.idAnilist!, isAnime);
+      _recentProgressMap[k3] = progress;
+      _recentProgressTimestamps[k3] = now;
     }
   }
 
@@ -864,7 +918,7 @@ class TrackSyncManager {
 
   void _removeLiveCard(Media media) {
     final isAnime = _isMediaAnime(media);
-    const deletedSnap = _TrackSnapshot(deleted: true);
+    final deletedSnap = _TrackSnapshot(deleted: true);
     _recordSnapshotForMedia(media, deletedSnap, isAnime);
     _invalidateMediaCaches(media, preserveHomeCaches: true);
     bool wroteAnilistHome = false;

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:weebverse/Preferences/PrefManager.dart';
 import 'package:weebverse/logger.dart';
 
@@ -174,7 +175,7 @@ class MpvConf {
         Logger.log('Created MPV directory: ${configDir.path}');
       }
 
-      final configFile = File('${configDir.path}mpv.conf');
+      final configFile = File(p.join(configDir.path, 'mpv.conf'));
 
       if (!await configFile.exists()) {
         await configFile.writeAsString('');
@@ -200,7 +201,7 @@ class MpvConf {
 
   static Future<String> getMpvConfigPath() async {
     final mpvPath = await getMpvPath();
-    return '${mpvPath}mpv.conf';
+    return p.join(mpvPath, 'mpv.conf');
   }
 
   static Future<bool> doesMpvConfigExist() async {
