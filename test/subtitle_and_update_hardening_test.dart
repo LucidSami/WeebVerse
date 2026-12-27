@@ -95,6 +95,10 @@ void main() {
       // 0xE9 = 'é' in Latin-1 (invalid single-byte UTF-8)
       final latin1Bytes = Uint8List.fromList([0x63, 0x61, 0x66, 0xE9]);
       expect(SubtitleFetcher.decodeSubtitleBytes(latin1Bytes), 'café');
+
+      // Raw gzipped subtitle payload + embedded NUL bytes
+      final gzipped = Uint8List.fromList(gzip.encode(utf8.encode('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nGz\u0000OK')));
+      expect(SubtitleFetcher.decodeSubtitleBytes(gzipped), 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nGzOK');
     });
   });
 
@@ -262,6 +266,17 @@ void main() {
           await req.response.close();
           return;
         }
+        if (req.uri.path == '/require-self-referer') {
+          if (referer == null || !referer.startsWith('http://127.0.0.1:${server.port}')) {
+            req.response.statusCode = 403;
+            await req.response.close();
+            return;
+          }
+          req.response.headers.set('content-type', 'application/octet-stream');
+          req.response.add(gzip.encode(utf8.encode('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSelf-Referer Gzip OK')));
+          await req.response.close();
+          return;
+        }
         req.response.statusCode = 404;
         await req.response.close();
       });
@@ -303,9 +318,22 @@ void main() {
       expect(refSub.mimeType, 'application/x-subrip');
       expect(await File(refSub.localPath).readAsString(), contains('Referer OK'));
 
+      final selfRefUrl = 'http://127.0.0.1:${server.port}/require-self-referer';
+      final selfRefSub = await SubtitleFetcher.fetchAndNormalize(
+        uri: selfRefUrl,
+        label: 'English',
+        videoUrl: 'https://video-cdn.other.example/watch.m3u8',
+        videoHeaders: const {'Referer': 'https://foreign.example/'},
+        sessionId: 'unit_self_ref',
+      );
+      expect(selfRefSub, isNotNull);
+      expect(selfRefSub!.format, 'vtt');
+      expect(await File(selfRefSub.localPath).readAsString(), contains('Self-Referer Gzip OK'));
+
       await SubtitleFetcher.clearSessionDir('unit_data');
       await SubtitleFetcher.clearSessionDir('unit_cross');
       await SubtitleFetcher.clearSessionDir('unit_ref');
+      await SubtitleFetcher.clearSessionDir('unit_self_ref');
     });
   });
 

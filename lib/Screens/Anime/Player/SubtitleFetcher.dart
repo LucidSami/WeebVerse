@@ -154,30 +154,41 @@ class SubtitleFetcher {
     };
   }
 
-  /// Decodes raw bytes with BOM handling, strict UTF-8, and Latin-1 fallback.
+  /// Decodes raw bytes with gzip, BOM, strict UTF-8, Latin-1 fallback, and NUL stripping.
   static String? decodeSubtitleBytes(Uint8List bytes) {
     if (bytes.isEmpty) return null;
-    if (bytes.length >= 3 &&
-        bytes[0] == 0xEF &&
-        bytes[1] == 0xBB &&
-        bytes[2] == 0xBF) {
-      return _stripLeadingBom(utf8.decode(bytes.sublist(3), allowMalformed: true));
-    }
-    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
-      return _stripLeadingBom(_decodeUtf16(bytes.sublist(2), littleEndian: true));
-    }
-    if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
-      return _stripLeadingBom(_decodeUtf16(bytes.sublist(2), littleEndian: false));
-    }
-    try {
-      return _stripLeadingBom(utf8.decode(bytes, allowMalformed: false));
-    } catch (_) {
+    var effective = bytes;
+    // Decompress raw gzip payloads even if CDN omitted Content-Encoding.
+    if (effective.length >= 2 && effective[0] == 0x1F && effective[1] == 0x8B) {
       try {
-        return _stripLeadingBom(latin1.decode(bytes));
+        effective = Uint8List.fromList(gzip.decode(effective));
+      } catch (_) {}
+    }
+    String decoded;
+    if (effective.length >= 3 &&
+        effective[0] == 0xEF &&
+        effective[1] == 0xBB &&
+        effective[2] == 0xBF) {
+      decoded = _stripLeadingBom(utf8.decode(effective.sublist(3), allowMalformed: true));
+    } else if (effective.length >= 2 && effective[0] == 0xFF && effective[1] == 0xFE) {
+      decoded = _stripLeadingBom(_decodeUtf16(effective.sublist(2), littleEndian: true));
+    } else if (effective.length >= 2 && effective[0] == 0xFE && effective[1] == 0xFF) {
+      decoded = _stripLeadingBom(_decodeUtf16(effective.sublist(2), littleEndian: false));
+    } else {
+      try {
+        decoded = _stripLeadingBom(utf8.decode(effective, allowMalformed: false));
       } catch (_) {
-        return _stripLeadingBom(utf8.decode(bytes, allowMalformed: true));
+        try {
+          decoded = _stripLeadingBom(latin1.decode(effective));
+        } catch (_) {
+          decoded = _stripLeadingBom(utf8.decode(effective, allowMalformed: true));
+        }
       }
     }
+    if (decoded.contains('\u0000')) {
+      decoded = decoded.replaceAll('\u0000', '');
+    }
+    return decoded;
   }
 
   static String _decodeUtf16(Uint8List bytes, {required bool littleEndian}) {
@@ -590,6 +601,7 @@ class SubtitleFetcher {
   }) {
     final result = <String, String>{};
     var hasUserAgent = false;
+    var hasAccept = false;
     if (headers != null) {
       headers.forEach((k, v) {
         final key = k.trim();
@@ -604,11 +616,15 @@ class SubtitleFetcher {
           return;
         }
         if (lower == 'user-agent') hasUserAgent = true;
+        if (lower == 'accept') hasAccept = true;
         result[key] = val;
       });
     }
     if (!hasUserAgent) {
       result['User-Agent'] = _defaultUserAgent;
+    }
+    if (!hasAccept) {
+      result['Accept'] = 'text/vtt,text/srt,application/x-subrip,text/plain,*/*';
     }
     return result;
   }
@@ -679,8 +695,11 @@ class SubtitleFetcher {
     required String sessionId,
     Duration timeout = _defaultTimeout,
   }) async {
-    final trimmed = uri.trim();
+    var trimmed = uri.trim();
     if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('//')) {
+      trimmed = 'https:$trimmed';
+    }
 
     Uint8List? rawBytes;
     String? contentType;
@@ -721,9 +740,20 @@ class SubtitleFetcher {
           dropCrossOriginAuth: trackHeaders == null,
         );
 
+        final subOrigin = parsedUri.hasScheme && parsedUri.host.isNotEmpty
+            ? '${parsedUri.scheme}://${parsedUri.host}${parsedUri.hasPort ? ':${parsedUri.port}' : ''}'
+            : null;
+        final selfRefererHeaders = subOrigin != null
+            ? _sanitizeHeaders({
+                ...?trackHeaders,
+                'Referer': '$subOrigin/',
+                'Origin': subOrigin,
+              })
+            : null;
+
         final attempts = sameHost
-            ? [mergedWithVideo, cleanOrTrack]
-            : [cleanOrTrack, mergedWithVideo];
+            ? [mergedWithVideo, cleanOrTrack, ?selfRefererHeaders]
+            : [cleanOrTrack, mergedWithVideo, ?selfRefererHeaders];
 
         for (final headers in attempts) {
           try {

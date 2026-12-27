@@ -317,8 +317,8 @@ class MediaKitPlayer extends BaseVideoPlayer {
       } catch (_) {
         await _trySetNativeProperty("cache-dir", sessionCacheDir);
       }
-      await _trySetNativeProperty("demuxer-readahead-secs", "3600");
-      await _trySetNativeProperty("cache-secs", "3600");
+      await _trySetNativeProperty("demuxer-readahead-secs", "5400");
+      await _trySetNativeProperty("cache-secs", "5400");
       await _trySetNativeProperty("demuxer-max-bytes", "${budget.maxBytes}");
       await _trySetNativeProperty("demuxer-max-back-bytes", "${budget.backBytes}");
     }
@@ -575,6 +575,16 @@ class MediaKitPlayer extends BaseVideoPlayer {
       final sessionId = _subSessionId;
       if (video == null || sessionId == null) return;
 
+      // Wait briefly for libmpv to finish opening the file so `sub-add` isn't dropped during probe.
+      final deadline = DateTime.now().add(const Duration(milliseconds: 1500));
+      while (!_disposed &&
+          openGen == _openGeneration &&
+          !_manualSubSelected &&
+          maxTime.value == Duration.zero &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+
       for (final candidate in _englishSubCandidates.take(10)) {
         if (_disposed || openGen != _openGeneration || _manualSubSelected) {
           return;
@@ -680,13 +690,23 @@ class MediaKitPlayer extends BaseVideoPlayer {
 
     final sessionId =
         _subSessionId ??= '${DateTime.now().microsecondsSinceEpoch}_$_openGeneration';
-    final resolved = await SubtitleFetcher.fetchAndNormalize(
-      uri: cleanUri,
-      label: language,
-      videoUrl: _lastVideo?.url,
-      videoHeaders: _lastVideo?.headers,
-      sessionId: sessionId,
-    );
+    final loadingToastTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!_disposed && switchGen == _subSwitchGeneration) {
+        snackString('Loading subtitle...');
+      }
+    });
+    ResolvedSubtitle? resolved;
+    try {
+      resolved = await SubtitleFetcher.fetchAndNormalize(
+        uri: cleanUri,
+        label: language,
+        videoUrl: _lastVideo?.url,
+        videoHeaders: _lastVideo?.headers,
+        sessionId: sessionId,
+      );
+    } finally {
+      loadingToastTimer.cancel();
+    }
     if (_disposed || switchGen != _subSwitchGeneration) return;
 
     if (resolved == null) {

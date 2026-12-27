@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.Surface
 import android.view.SurfaceView
@@ -31,6 +32,8 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
@@ -59,6 +62,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.platform.PlatformView
 import okhttp3.OkHttpClient
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -144,8 +148,13 @@ class WeebVerseExoPlayerView(
                 maybeStartDeferredPrefetcher(p)
             }
             emitProgress()
-            if (p != null && (p.isPlaying || p.playbackState == Player.STATE_BUFFERING)) {
-                mainHandler.postDelayed(this, 250L)
+            if (p != null &&
+                (p.isPlaying ||
+                    p.playbackState == Player.STATE_BUFFERING ||
+                    (prefetchEligibleForCurrentMedia && prefetchedPercent < 99.9f))
+            ) {
+                val delayMs = if (p.isPlaying || p.playbackState == Player.STATE_BUFFERING) 250L else 500L
+                mainHandler.postDelayed(this, delayMs)
             }
         }
     }
@@ -153,8 +162,13 @@ class WeebVerseExoPlayerView(
     private fun scheduleProgressUpdates() {
         mainHandler.removeCallbacks(progressRunnable)
         val p = exoPlayer ?: return
-        if (!isDisposed && (p.isPlaying || p.playbackState == Player.STATE_BUFFERING)) {
-            mainHandler.postDelayed(progressRunnable, 250L)
+        if (!isDisposed &&
+            (p.isPlaying ||
+                p.playbackState == Player.STATE_BUFFERING ||
+                (prefetchEligibleForCurrentMedia && prefetchedPercent < 99.9f))
+        ) {
+            val delayMs = if (p.isPlaying || p.playbackState == Player.STATE_BUFFERING) 250L else 500L
+            mainHandler.postDelayed(progressRunnable, delayMs)
         }
     }
 
@@ -512,18 +526,24 @@ class WeebVerseExoPlayerView(
                 val pendingUri = pendingExternalSubtitleUri
                 val pendingLabel = pendingExternalSubtitleLabel
                 if (!pendingUri.isNullOrBlank()) {
-                    val matched = tracks.groups
-                        .asSequence()
-                        .filter { it.type == C.TRACK_TYPE_TEXT }
-                        .firstNotNullOfOrNull { group ->
+                    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    // First pass: exact id/uri match so sidecar files never lose to an embedded "English" track.
+                    val matched = textGroups.firstNotNullOfOrNull { group ->
+                        (0 until group.length).firstOrNull { idx ->
+                            val fmt = group.getTrackFormat(idx)
+                            fmt.id == pendingUri || fmt.id?.endsWith(pendingUri) == true
+                        }?.let { idx -> group.mediaTrackGroup to idx }
+                    } ?: if (!pendingLabel.isNullOrBlank()) {
+                        textGroups.firstNotNullOfOrNull { group ->
                             (0 until group.length).firstOrNull { idx ->
-                                val fmt = group.getTrackFormat(idx)
-                                fmt.id == pendingUri ||
-                                    fmt.id?.endsWith(pendingUri) == true ||
-                                    (!pendingLabel.isNullOrBlank() && fmt.label.equals(pendingLabel, ignoreCase = true))
+                                group.getTrackFormat(idx).label.equals(pendingLabel, ignoreCase = true)
                             }?.let { idx -> group.mediaTrackGroup to idx }
                         }
+                    } else {
+                        null
+                    }
                     if (matched != null) {
+                        Log.d(TAG, "Selected external subtitle track: $pendingUri ($pendingLabel)")
                         pendingExternalSubtitleUri = null
                         pendingExternalSubtitleLabel = null
                         trackSelector?.let { sel ->
@@ -613,6 +633,7 @@ class WeebVerseExoPlayerView(
                 ) {
                     val failedSubUri = activeExternalSubtitleUri
                     val failedOriginalUri = activeExternalSubtitleOriginalUri ?: failedSubUri
+                    Log.w(TAG, "External subtitle error ($failedOriginalUri): $causeText")
                     subtitleStripFallbackAttempted = true
                     activeExternalSubtitle = null
                     activeExternalSubtitleUri = null
@@ -709,12 +730,15 @@ class WeebVerseExoPlayerView(
         val clean = uri.trim()
         if (clean.isEmpty()) return false
         if (clean == activeExternalSubtitleUri) return true
-        val path = clean.lowercase().substringBefore('?')
+        val path = clean.lowercase().substringBefore('#').substringBefore('?')
         return path.endsWith(".vtt") ||
+            path.endsWith(".webvtt") ||
             path.endsWith(".srt") ||
             path.endsWith(".ass") ||
             path.endsWith(".ssa") ||
             path.endsWith(".ttml") ||
+            path.endsWith(".dfxp") ||
+            path.endsWith(".xml") ||
             path.endsWith(".sbv")
     }
 
@@ -836,6 +860,7 @@ class WeebVerseExoPlayerView(
             .setId(uri)
             .setMimeType(mime)
             .setLabel(cleanLabel)
+            .setRoleFlags(C.ROLE_FLAG_SUBTITLE)
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
         if (!language.isNullOrBlank()) {
             builder.setLanguage(language.trim())
@@ -884,10 +909,12 @@ class WeebVerseExoPlayerView(
     private fun buildCacheDataSourceFactory(
         headers: Map<String, String>,
         sessionId: String? = currentSessionId,
+        httpFactory: OkHttpDataSource.Factory? = null,
     ): CacheDataSource.Factory {
+        val upstream = httpFactory ?: buildHttpFactory(false, headers)
         val factory = CacheDataSource.Factory()
             .setCache(ExoVideoCache.getInstance(context))
-            .setUpstreamDataSourceFactory(buildHttpFactory(false, headers))
+            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(context, upstream))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         if (!sessionId.isNullOrBlank()) {
             factory.setCacheKeyFactory(ExoVideoCache.cacheKeyFactory(sessionId))
@@ -899,11 +926,74 @@ class WeebVerseExoPlayerView(
         isLocalhost: Boolean,
         headers: Map<String, String>,
     ): DataSource.Factory {
+        val httpFactory = buildHttpFactory(isLocalhost, headers)
+        val localFactory = DefaultDataSource.Factory(context, httpFactory)
         if (isLocalhost) {
             // Do not double-cache TorrServer localhost streams onto SimpleCache disk.
-            return buildHttpFactory(true, headers)
+            return localFactory
         }
-        return buildCacheDataSourceFactory(headers)
+        val cacheFactory = buildCacheDataSourceFactory(headers, httpFactory = httpFactory)
+        // Route file://, content://, asset://, and data:// straight to DefaultDataSource so
+        // pre-fetched local subtitles never hit OkHttpDataSource or pollute SimpleCache.
+        return DataSource.Factory {
+            object : DataSource {
+                private val listeners = CopyOnWriteArrayList<TransferListener>()
+                private var active: DataSource? = null
+
+                override fun addTransferListener(transferListener: TransferListener) {
+                    listeners.add(transferListener)
+                    active?.addTransferListener(transferListener)
+                }
+
+                override fun open(dataSpec: DataSpec): Long {
+                    val scheme = dataSpec.uri.scheme?.lowercase()
+                    val isLocalScheme = scheme == "file" ||
+                        scheme == "content" ||
+                        scheme == "asset" ||
+                        scheme == "data" ||
+                        scheme == "rawresource"
+                    val ds = if (isLocalScheme) {
+                        localFactory.createDataSource()
+                    } else {
+                        cacheFactory.createDataSource()
+                    }
+                    listeners.forEach { ds.addTransferListener(it) }
+                    active = ds
+                    return ds.open(dataSpec)
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    return active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+                }
+
+                override fun getUri(): Uri? = active?.uri
+
+                override fun getResponseHeaders(): Map<String, List<String>> {
+                    return active?.responseHeaders ?: emptyMap()
+                }
+
+                override fun close() {
+                    try {
+                        active?.close()
+                    } finally {
+                        active = null
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves the effective stream MIME type from explicit/URL inference OR the live
+     * parsed manifest so extensionless CloudStream HLS/DASH URLs still trigger segment prefetching.
+     */
+    private fun resolvedStreamMimeType(player: ExoPlayer?): String? {
+        currentMimeType?.let { return it }
+        return when (player?.currentManifest) {
+            is HlsManifest -> MimeTypes.APPLICATION_M3U8
+            is DashManifest -> MimeTypes.APPLICATION_MPD
+            else -> null
+        }
     }
 
     private fun isSingleVariantPlaylist(player: ExoPlayer): Boolean {
@@ -992,20 +1082,26 @@ class WeebVerseExoPlayerView(
         val url = currentUrl ?: return
         val sessionId = currentSessionId ?: return
         if (isLocalhostUrl(url)) return
-        if (player.playbackState != Player.STATE_READY || !player.isPlaying) return
+        if (player.playbackState != Player.STATE_READY) return
 
         val aheadMs = player.bufferedPosition - player.currentPosition
-        if (aheadMs < 6_000L) return
+        val minAheadMs = if (player.isPlaying) 5_000L else 2_000L
+        if (aheadMs < minAheadMs) return
 
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: return
+        val effectiveMime = resolvedStreamMimeType(player)
+        if (currentMimeType == null && effectiveMime != null) {
+            currentMimeType = effectiveMime
+        }
         val isSegmentManifest =
-            currentMimeType == MimeTypes.APPLICATION_M3U8 || currentMimeType == MimeTypes.APPLICATION_MPD
-        val streamKeys = if (isSegmentManifest && !isSingleVariantPlaylist(player)) {
+            effectiveMime == MimeTypes.APPLICATION_M3U8 || effectiveMime == MimeTypes.APPLICATION_MPD
+        val singleVariant = !isSegmentManifest || isSingleVariantPlaylist(player)
+        val streamKeys = if (isSegmentManifest && !singleVariant) {
             extractSelectedStreamKeys(player)
         } else {
             emptyList()
         }
-        if (isSegmentManifest && !isSingleVariantPlaylist(player) && streamKeys.isEmpty()) {
+        if (isSegmentManifest && !singleVariant && streamKeys.isEmpty()) {
             // Avoid downloading every variant simultaneously if manifest isn't ready yet.
             return
         }
@@ -1014,7 +1110,9 @@ class WeebVerseExoPlayerView(
         prefetchAttemptedForCurrentMedia = true
         prefetchEligibleForCurrentMedia = true
         isLongMediaPrefetch = longMedia
-        startEpisodePrefetcher(url, sessionId, currentMimeType, currentHeaders, longMedia, streamKeys)
+        Log.d(TAG, "Starting episode prefetcher (mime=$effectiveMime, long=$longMedia, durationMs=$duration, keys=${streamKeys.size})")
+        startEpisodePrefetcher(url, sessionId, effectiveMime, currentHeaders, longMedia, streamKeys)
+        scheduleProgressUpdates()
     }
 
     private fun startEpisodePrefetcher(
@@ -1103,7 +1201,10 @@ class WeebVerseExoPlayerView(
                             if (pausedForBuffering) {
                                 continue
                             }
-                            prefetchedPercent = 100f
+                            if (lastDownloadedBytes < effectiveMaxBytes) {
+                                prefetchedPercent = 100f
+                            }
+                            Log.d(TAG, "Segment prefetch finished (bytes=$lastDownloadedBytes, pct=$prefetchedPercent)")
                             break
                         }
                     } else {
@@ -1264,7 +1365,8 @@ class WeebVerseExoPlayerView(
                     break
                 } catch (_: InterruptedException) {
                     break
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Prefetch attempt ${attempt + 1} failed (mime=$mimeType): ${e.message}")
                     activeDownloader = null
                     activeCacheWriter = null
                     if (shouldStop()) break
@@ -1331,9 +1433,10 @@ class WeebVerseExoPlayerView(
                             (prefetchThread == null || prefetchThread?.isAlive != true)
                         ) {
                             val sessionId = currentSessionId ?: return@post
+                            val effectiveMime = resolvedStreamMimeType(player)
                             val isSegmentManifest =
-                                currentMimeType == MimeTypes.APPLICATION_M3U8 ||
-                                    currentMimeType == MimeTypes.APPLICATION_MPD
+                                effectiveMime == MimeTypes.APPLICATION_M3U8 ||
+                                    effectiveMime == MimeTypes.APPLICATION_MPD
                             val streamKeys = if (player != null && isSegmentManifest && !isSingleVariantPlaylist(player)) {
                                 extractSelectedStreamKeys(player)
                             } else {
@@ -1345,7 +1448,7 @@ class WeebVerseExoPlayerView(
                             startEpisodePrefetcher(
                                 url,
                                 sessionId,
-                                currentMimeType,
+                                effectiveMime,
                                 currentHeaders,
                                 isLongMediaPrefetch,
                                 streamKeys,
@@ -1407,12 +1510,15 @@ class WeebVerseExoPlayerView(
                 }
                 val factory = buildMediaSourceFactory(isLocalhost, effectiveHeaders)
                 subtitleStripFallbackAttempted = false
+                lastEmittedBottomLines = emptyList()
+                lastEmittedTopLines = emptyList()
                 activeExternalSubtitle = buildSubtitleConfig(cleanUri, cleanLang, explicitMimeType, langCode)
                 activeExternalSubtitleUri = cleanUri
                 activeExternalSubtitleOriginalUri = cleanOrig
                 activeExternalSubtitleLabel = cleanLang
                 pendingExternalSubtitleUri = cleanUri
                 pendingExternalSubtitleLabel = cleanLang
+                Log.d(TAG, "Attaching external subtitle: $cleanUri (orig=$cleanOrig, mime=$explicitMimeType)")
                 val pos = player.currentPosition
                 val wasPlaying = player.playWhenReady
                 val source = buildCompositeMediaSource(
@@ -1425,30 +1531,34 @@ class WeebVerseExoPlayerView(
                 player.setMediaSource(source, pos)
                 player.prepare()
                 player.playWhenReady = wasPlaying
-            } else {
-                pendingExternalSubtitleUri = null
-                pendingExternalSubtitleLabel = null
+                // Do NOT inspect player.currentTracks yet: it still contains the OLD tracks
+                // before prepare() finishes; onTracksChanged will apply the override cleanly.
+                return
             }
+            pendingExternalSubtitleUri = null
+            pendingExternalSubtitleLabel = null
 
-            // Prefer exact match in current TrackGroups (by id/uri/label) over truncated language string.
-            val matchedGroup = player.currentTracks.groups
-                .asSequence()
-                .filter { it.type == C.TRACK_TYPE_TEXT }
-                .firstNotNullOfOrNull { group ->
+            // Already attached in current MediaSource: re-enable text and select it directly.
+            val textGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            val matchedGroup = textGroups.firstNotNullOfOrNull { group ->
+                (0 until group.length).firstOrNull { idx ->
+                    val fmt = group.getTrackFormat(idx)
+                    fmt.id == cleanUri || fmt.id?.endsWith(cleanUri) == true
+                }?.let { idx -> group.mediaTrackGroup to idx }
+            } ?: if (cleanLang.isNotEmpty()) {
+                textGroups.firstNotNullOfOrNull { group ->
                     (0 until group.length).firstOrNull { idx ->
-                        val fmt = group.getTrackFormat(idx)
-                        fmt.id == cleanUri ||
-                            fmt.id?.endsWith(cleanUri) == true ||
-                            (cleanLang.isNotEmpty() && fmt.label.equals(cleanLang, ignoreCase = true))
+                        group.getTrackFormat(idx).label.equals(cleanLang, ignoreCase = true)
                     }?.let { idx -> group.mediaTrackGroup to idx }
                 }
+            } else {
+                null
+            }
 
             val builder = selector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             if (matchedGroup != null) {
-                pendingExternalSubtitleUri = null
-                pendingExternalSubtitleLabel = null
                 builder.addOverride(TrackSelectionOverride(matchedGroup.first, matchedGroup.second))
             } else if (cleanLang.isNotBlank()) {
                 builder.setPreferredTextLanguage(cleanLang)
@@ -1589,11 +1699,8 @@ class WeebVerseExoPlayerView(
         val diskBufferedMs = if (isRollingPrefetch) {
             val endMs = rollingCachedEndMs
             if (endMs >= posMs) endMs else 0L
-        } else if (duration > 0L && prefetchedPercent > 0f &&
-            currentMimeType != MimeTypes.APPLICATION_M3U8 &&
-            currentMimeType != MimeTypes.APPLICATION_MPD
-        ) {
-            (duration * (prefetchedPercent / 100f)).toLong().coerceAtMost(duration)
+        } else if (duration > 0L && prefetchedPercent > 0f) {
+            (duration * (prefetchedPercent / 100f)).toLong().coerceIn(0L, duration)
         } else {
             0L
         }
@@ -1752,7 +1859,8 @@ class WeebVerseExoPlayerView(
     }
 
     companion object {
-        private const val MAX_PREFETCH_DURATION_MS = 3_600_000L // 60 min (full-episode disk cache)
+        private const val TAG = "WeebVerseExo"
+        private const val MAX_PREFETCH_DURATION_MS = 5_400_000L // 90 min (full-episode disk cache)
         private const val MAX_PREFETCH_BYTES = 1_536L * 1024L * 1024L // 1.5 GB (bounded by free disk)
         private const val MAX_LONG_STREAM_PREFETCH_BYTES = 1_024L * 1024L * 1024L // 1 GB cap for >60 min HLS/DASH
         private const val ROLLING_CHUNK_BYTES = 16L * 1024L * 1024L // 16 MB

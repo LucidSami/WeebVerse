@@ -295,7 +295,7 @@ class ExoVideoPlayer extends BaseVideoPlayer {
             videoUrl: video.url,
             videoHeaders: video.headers,
             sessionId: _subSessionId!,
-            timeout: const Duration(seconds: 4),
+            timeout: const Duration(milliseconds: 2200),
           )
         : Future.value(null);
 
@@ -562,13 +562,23 @@ class ExoVideoPlayer extends BaseVideoPlayer {
 
     final sessionId =
         _subSessionId ??= '${DateTime.now().microsecondsSinceEpoch}_$_openGeneration';
-    final resolved = await SubtitleFetcher.fetchAndNormalize(
-      uri: cleanUri,
-      label: language,
-      videoUrl: _lastVideo?.url,
-      videoHeaders: _lastVideo?.headers,
-      sessionId: sessionId,
-    );
+    final loadingToastTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!_disposed && switchGen == _subSwitchGeneration) {
+        snackString('Loading subtitle...');
+      }
+    });
+    ResolvedSubtitle? resolved;
+    try {
+      resolved = await SubtitleFetcher.fetchAndNormalize(
+        uri: cleanUri,
+        label: language,
+        videoUrl: _lastVideo?.url,
+        videoHeaders: _lastVideo?.headers,
+        sessionId: sessionId,
+      );
+    } finally {
+      loadingToastTimer.cancel();
+    }
     if (_disposed || switchGen != _subSwitchGeneration) return;
 
     if (resolved != null) {
@@ -586,8 +596,11 @@ class ExoVideoPlayer extends BaseVideoPlayer {
       return;
     }
 
-    // Android content:// URIs cannot be read via dart:io File; pass directly to Media3.
-    if (cleanUri.toLowerCase().startsWith('content://')) {
+    // Fallback for content:// URIs or HTTP/HTTPS CDNs that require Android's native OkHttp TLS stack.
+    final lowerClean = cleanUri.toLowerCase();
+    if (lowerClean.startsWith('content://') ||
+        lowerClean.startsWith('http://') ||
+        lowerClean.startsWith('https://')) {
       currentSubtitleUri.value = cleanUri;
       currentSubtitleLanguage.value = language;
       final ch = await _ensureChannel();
