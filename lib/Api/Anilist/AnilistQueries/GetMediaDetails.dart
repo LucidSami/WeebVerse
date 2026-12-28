@@ -209,6 +209,13 @@ extension on AnilistQueries {
       }
 
       if (media.anime != null) {
+        if (fetchedMedia.episodes != null && fetchedMedia.episodes! > 0) {
+          media.anime!.totalEpisodes = fetchedMedia.episodes;
+        }
+        if (fetchedMedia.nextAiringEpisode?.episode != null) {
+          media.anime!.nextAiringEpisode =
+              fetchedMedia.nextAiringEpisode!.episode!.toInt() - 1;
+        }
         media.anime!.episodeDuration = fetchedMedia.duration;
         media.anime!.season = fetchedMedia.season?.name;
         media.anime!.seasonYear = fetchedMedia.seasonYear;
@@ -284,6 +291,9 @@ extension on AnilistQueries {
           }
         });
       } else if (media.manga != null) {
+        if (fetchedMedia.chapters != null && fetchedMedia.chapters! > 0) {
+          media.manga!.totalChapters = fetchedMedia.chapters;
+        }
         final authorEdge = findAuthorEdge(fetchedMedia.staff?.edges);
         if (authorEdge != null) {
           final authorNode = authorEdge.node;

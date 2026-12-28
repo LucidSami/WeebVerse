@@ -217,6 +217,7 @@ class CloudStreamSourceMethods<T extends Source>
     final emittedVideos = <Video>[];
     final sharedSubtitles = <Track>[];
     final sharedSubKeys = <String>{};
+    final pendingNewSubs = <Track>[];
     Timer? pendingSubSyncTimer;
     var hasPendingSubSync = false;
 
@@ -240,25 +241,54 @@ class CloudStreamSourceMethods<T extends Source>
       pendingSubSyncTimer = null;
       if (!hasPendingSubSync) return;
       hasPendingSubSync = false;
-      if (emittedVideos.isEmpty || controller.isClosed) return;
-      final updated = emittedVideos
-          .map(
-            (v) => Video(
+      final newSubs = List<Track>.from(pendingNewSubs);
+      pendingNewSubs.clear();
+      if (newSubs.isEmpty || emittedVideos.isEmpty || controller.isClosed) {
+        return;
+      }
+      final deltaKeys = newSubs
+          .map((s) => canonicalSubtitleKey(s.file))
+          .where((k) => k.isNotEmpty)
+          .toList();
+      final updated = <Video>[];
+      var anyVideoUpdated = false;
+      for (final v in emittedVideos) {
+        final existing = v.subtitles ?? const <Track>[];
+        final existingKeys = existing
+            .map((t) => canonicalSubtitleKey(t.file))
+            .where((k) => k.isNotEmpty)
+            .toSet();
+        List<Track>? nextSubs;
+        for (var i = 0; i < newSubs.length; i++) {
+          final key = deltaKeys[i];
+          if (existingKeys.add(key)) {
+            nextSubs ??= List<Track>.from(existing);
+            nextSubs.add(Track(file: newSubs[i].file, label: newSubs[i].label));
+          }
+        }
+        if (nextSubs != null) {
+          anyVideoUpdated = true;
+          updated.add(
+            Video(
               v.title,
               v.url,
               v.quality,
               headers: v.headers,
-              subtitles: mergeSubs(v.subtitles),
+              subtitles: nextSubs,
               audios: v.audios,
               timeStamps: v.timeStamps,
               extraData: v.extraData,
             ),
-          )
-          .toList();
+          );
+        } else {
+          updated.add(v);
+        }
+      }
+      if (!anyVideoUpdated) return;
       emittedVideos
         ..clear()
         ..addAll(updated);
-      controller.add(updated);
+      controller.add(List<Video>.unmodifiable(updated));
     }
 
     final subscription = videoStreamChannel.receiveBroadcastStream({
@@ -279,13 +309,16 @@ class CloudStreamSourceMethods<T extends Source>
             final cleanUrl = normalizeSubtitleUrl(track.file);
             final key = canonicalSubtitleKey(cleanUrl);
             if (cleanUrl != null && key.isNotEmpty && sharedSubKeys.add(key)) {
-              sharedSubtitles.add(
-                Track(file: cleanUrl, label: canonicalSubtitleLabel(track.label)),
+              final normalized = Track(
+                file: cleanUrl,
+                label: canonicalSubtitleLabel(track.label),
               );
+              sharedSubtitles.add(normalized);
               if (emittedVideos.isNotEmpty && !controller.isClosed) {
+                pendingNewSubs.add(normalized);
                 hasPendingSubSync = true;
                 pendingSubSyncTimer ??= Timer(
-                  const Duration(milliseconds: 150),
+                  const Duration(milliseconds: 500),
                   flushSubSync,
                 );
               }

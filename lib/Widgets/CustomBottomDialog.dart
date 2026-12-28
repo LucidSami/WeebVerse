@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 class CustomBottomDialog extends StatefulWidget {
   final List<Widget> viewList;
+  final Widget? body;
   final String? title;
   final String? checkText;
   final bool checkChecked;
@@ -15,6 +16,7 @@ class CustomBottomDialog extends StatefulWidget {
   const CustomBottomDialog({
     super.key,
     this.viewList = const [],
+    this.body,
     this.title,
     this.checkText,
     this.checkChecked = false,
@@ -76,8 +78,26 @@ class _CustomBottomDialogState extends State<CustomBottomDialog> {
                   ),
                 ),
               ),
-              Flexible(
-                child: CustomScrollView(
+              if (widget.body != null) ...[
+                if (widget.title != null)
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 4.0),
+                      child: Text(
+                        widget.title!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 20.0,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'Poppins',
+                        ),
+                      ),
+                    ),
+                  ),
+                Flexible(child: widget.body!),
+              ] else
+                Flexible(
+                  child: CustomScrollView(
                   shrinkWrap: true,
                   physics: const ClampingScrollPhysics(),
                   keyboardDismissBehavior:

@@ -67,11 +67,6 @@ class MalHomeScreen extends BaseHomeScreen {
         try {
           final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
           if (decoded.isNotEmpty && decoded.values.any((items) => items.isNotEmpty)) {
-            for (final list in decoded.values) {
-              for (final m in list) {
-                TrackSyncManager.instance.applyToMedia(m);
-              }
-            }
             _setMediaList(decoded);
           }
         } catch (_) {}
@@ -129,6 +124,7 @@ class MalHomeScreen extends BaseHomeScreen {
   }
 
   void _setMediaList(Map<String, List<Media>> res) {
+    TrackSyncManager.instance.reconcileHomeMap(res, isMal: true);
     animeContinue.value = res["Watching"] ?? [];
     animeOnHold.value = res["OnHold"] ?? [];
     animeDropped.value = res["Dropped"] ?? [];

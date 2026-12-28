@@ -15,11 +15,7 @@ extension on MalQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.entries.any((e) => e.key != 'hidden' && e.value.isNotEmpty)) {
-              for (final list in decoded.values) {
-                for (final media in list) {
-                  TrackSyncManager.instance.applyToMedia(media);
-                }
-              }
+              TrackSyncManager.instance.reconcileHomeMap(decoded, isMal: true);
               return decoded;
             }
           } catch (_) {}
@@ -159,13 +155,13 @@ extension on MalQueries {
       for (var list in returnMap.values) {
         for (var media in list) {
           media.cameFromHome = true;
-          if (force) {
-            TrackSyncManager.instance.applyToMediaIfNewerThan(media, fetchStartedAt);
-          } else {
-            TrackSyncManager.instance.applyToMedia(media);
-          }
         }
       }
+      TrackSyncManager.instance.reconcileHomeMap(
+        returnMap,
+        isMal: true,
+        newerThan: force ? fetchStartedAt : null,
+      );
       final hasValidHomeData = returnMap.entries.any((e) => e.key != 'hidden' && e.value.isNotEmpty);
       if (hasValidHomeData) {
         lastHomePageWasFromNetwork = true;
@@ -183,11 +179,7 @@ extension on MalQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.entries.any((e) => e.key != 'hidden' && e.value.isNotEmpty)) {
-              for (final list in decoded.values) {
-                for (final media in list) {
-                  TrackSyncManager.instance.applyToMedia(media);
-                }
-              }
+              TrackSyncManager.instance.reconcileHomeMap(decoded, isMal: true);
               return decoded;
             }
           } catch (_) {}

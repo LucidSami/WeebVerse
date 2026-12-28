@@ -12,11 +12,7 @@ extension on AnilistQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.isNotEmpty && decoded.values.any((list) => list.isNotEmpty)) {
-              for (final list in decoded.values) {
-                for (final media in list) {
-                  TrackSyncManager.instance.applyToMedia(media);
-                }
-              }
+              TrackSyncManager.instance.reconcileHomeMap(decoded, isMal: false);
               return decoded;
             }
           } catch (e) {
@@ -55,11 +51,7 @@ extension on AnilistQueries {
           try {
             final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
             if (decoded.isNotEmpty) {
-              for (final list in decoded.values) {
-                for (final media in list) {
-                  TrackSyncManager.instance.applyToMedia(media);
-                }
-              }
+              TrackSyncManager.instance.reconcileHomeMap(decoded, isMal: false);
               return decoded;
             }
           } catch (e) {
@@ -270,13 +262,13 @@ extension on AnilistQueries {
       for (var list in returnMap.values) {
         for (var media in list) {
           media.cameFromHome = true;
-          if (force) {
-            TrackSyncManager.instance.applyToMediaIfNewerThan(media, fetchStartedAt);
-          } else {
-            TrackSyncManager.instance.applyToMedia(media);
-          }
         }
       }
+      TrackSyncManager.instance.reconcileHomeMap(
+        returnMap,
+        isMal: false,
+        newerThan: force ? fetchStartedAt : null,
+      );
 
       returnMap["hidden"] = removedMedia.toSet().toList();
       final hasAnyData = returnMap.values.any((list) => list.isNotEmpty);

@@ -101,12 +101,23 @@ extension on AnilistMutations {
       return false;
     }
 
+    final rawServerStatus = entry['status']?.toString().trim();
+    final serverStatus =
+        (rawServerStatus != null && rawServerStatus.isNotEmpty)
+            ? rawServerStatus.toUpperCase()
+            : targetStatus;
+    final serverProgress = (entry['progress'] as num?)?.toInt() ?? progress;
+
     media.userListId = (entry['id'] as int?) ?? media.userListId;
-    media.userProgress = progress;
-    media.userStatus = targetStatus;
+    media.userProgress = serverProgress;
+    media.userStatus = serverStatus;
     media.userRepeat = newRepeat;
     media.userStartedAt = startedAtToSend;
-    media.userCompletedAt = completedAtToSend;
+    media.userCompletedAt = (serverStatus == 'COMPLETED' &&
+            !isRewatch &&
+            media.userCompletedAt?.year == null)
+        ? (completedAtToSend ?? _currentFuzzyDate())
+        : completedAtToSend;
 
     if (progress > oldProgress) {
       if (media.anime != null && Anilist.episodesWatched != null) {

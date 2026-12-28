@@ -6,6 +6,7 @@ import 'package:weebverse/Preferences/IsarDataClasses/MediaSettings/MediaSetting
 import 'package:weebverse/Preferences/PrefManager.dart';
 import 'package:weebverse_extension_bridge/weebverse_extension_bridge.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:string_similarity/string_similarity.dart';
 
@@ -443,7 +444,7 @@ Future<List<Video>> getCombinedVideoList(Source source, DEpisode episode) async 
   }
 
   final combinedVideos = <Video>[];
-  final seen = <String>{};
+  final videosByKey = <String, Video>{};
   Object? cloudflareError;
   final hasSiblings =
       episode.siblings != null && episode.siblings!.isNotEmpty;
@@ -458,17 +459,16 @@ Future<List<Video>> getCombinedVideoList(Source source, DEpisode episode) async 
       final cleanUrl = v.url.trim();
       if (cleanUrl.isEmpty || cleanUrl.toLowerCase() == 'null') continue;
       final key = _videoDedupeKey(v);
-      if (seen.add(key)) {
+      final existing = videosByKey[key];
+      if (existing == null) {
         v.subtitles = deduplicateTracks(v.subtitles);
+        videosByKey[key] = v;
         combinedVideos.add(v);
       } else if (v.subtitles != null && v.subtitles!.isNotEmpty) {
-        final idx = combinedVideos.indexWhere((e) => _videoDedupeKey(e) == key);
-        if (idx >= 0) {
-          combinedVideos[idx].subtitles = deduplicateTracks([
-            ...(combinedVideos[idx].subtitles ?? const <Track>[]),
-            ...v.subtitles!,
-          ]);
-        }
+        existing.subtitles = deduplicateTracks([
+          ...(existing.subtitles ?? const <Track>[]),
+          ...v.subtitles!,
+        ]);
       }
     }
   }
@@ -863,18 +863,18 @@ void openSourceSelectionSheet(
   DEpisode episode,
   Source source,
   Media mediaData,
-  VoidCallback? onTapCallback,
-) {
+  VoidCallback? onTapCallback, {
+  @visibleForTesting Stream<List<Video>>? testVideoStream,
+}) {
   final dialog = CustomBottomDialog(
     title: "Select Source",
-    viewList: [
-      _SourceSelectionSheet(
-        episode: episode,
-        source: source,
-        mediaData: mediaData,
-        onTapCallback: onTapCallback,
-      ),
-    ],
+    body: _SourceSelectionSheet(
+      episode: episode,
+      source: source,
+      mediaData: mediaData,
+      onTapCallback: onTapCallback,
+      testVideoStream: testVideoStream,
+    ),
   );
 
   showCustomBottomDialog(context, dialog);
@@ -885,19 +885,30 @@ class _SourceSelectionSheet extends StatefulWidget {
   final Source source;
   final Media mediaData;
   final VoidCallback? onTapCallback;
+  final Stream<List<Video>>? testVideoStream;
 
   const _SourceSelectionSheet({
     required this.episode,
     required this.source,
     required this.mediaData,
     this.onTapCallback,
+    this.testVideoStream,
   });
 
   @override
   State<_SourceSelectionSheet> createState() => _SourceSelectionSheetState();
 }
 
+String _videoGroupKey(Video video) {
+  final title = video.title?.trim() ?? '';
+  final match = RegExp(r'^\[([^\]]+)\]').firstMatch(title);
+  return match != null ? match.group(1)!.trim().toLowerCase() : '';
+}
+
 class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
+  static const Duration _uiThrottleInterval = Duration(milliseconds: 250);
+  static const double _estimatedSourceCardHeight = 82.0;
+
   late bool _autoSelect;
   late final String _autoKey;
   late final String _lastSourceKey;
@@ -907,10 +918,15 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
   Timer? _uiThrottleTimer;
   bool _pendingUiRefresh = false;
   final List<Video> _videos = [];
-  final Set<String> _seenKeys = {};
+  final List<String> _videoKeys = [];
+  final Map<String, Video> _videoByKey = {};
+  final Map<String, List<Track>> _sharedSubtitlesByGroup = {};
+  final Map<String, Set<String>> _sharedSubtitleKeysByGroup = {};
   bool _isLoading = true;
   Object? _cloudflareError;
   bool _autoOpened = false;
+  bool _isOpeningPlayer = false;
+  bool _userHasScrolled = false;
 
   @override
   void initState() {
@@ -954,12 +970,65 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
       return;
     }
     _pendingUiRefresh = true;
-    _uiThrottleTimer ??= Timer(const Duration(milliseconds: 100), () {
+    _uiThrottleTimer ??= Timer(_uiThrottleInterval, () {
       _uiThrottleTimer = null;
       if (!mounted || !_pendingUiRefresh) return;
       _pendingUiRefresh = false;
       setState(() {});
     });
+  }
+
+  void _collectSubtitlesForGroup(Video video, List<Track>? tracks) {
+    if (tracks == null || tracks.isEmpty) return;
+    final groupKey = _videoGroupKey(video);
+    final seen = _sharedSubtitleKeysByGroup.putIfAbsent(groupKey, () => <String>{});
+    final collected = _sharedSubtitlesByGroup.putIfAbsent(groupKey, () => <Track>[]);
+    for (final track in tracks) {
+      final cleanUrl = normalizeSubtitleUrl(track.file);
+      if (cleanUrl == null) continue;
+      final subKey = canonicalSubtitleKey(cleanUrl);
+      if (subKey.isNotEmpty && seen.add(subKey)) {
+        collected.add(
+          Track(file: cleanUrl, label: canonicalSubtitleLabel(track.label)),
+        );
+      }
+    }
+  }
+
+  void _applySharedSubtitlesToVideo(Video video) {
+    final shared = _sharedSubtitlesByGroup[_videoGroupKey(video)];
+    if (shared == null || shared.isEmpty) return;
+    video.subtitles = deduplicateTracks([
+      ...(video.subtitles ?? const <Track>[]),
+      ...shared,
+    ]);
+  }
+
+  void _sortVideosStable() {
+    if (_videos.length <= 1) return;
+    final isAniyomi = widget.source.methods is AniyomiSourceMethods;
+    final indexed = List.generate(
+      _videos.length,
+      (i) => (index: i, video: _videos[i], key: _videoKeys[i]),
+    );
+    indexed.sort((a, b) {
+      final prefA = _isVideoPreferred(a.video) ? 1 : 0;
+      final prefB = _isVideoPreferred(b.video) ? 1 : 0;
+      if (prefA != prefB) return prefB.compareTo(prefA);
+      if (!isAniyomi) {
+        final scoreDiff = _extractResolutionScore(
+          b.video,
+        ).compareTo(_extractResolutionScore(a.video));
+        if (scoreDiff != 0) return scoreDiff;
+      }
+      return a.index.compareTo(b.index);
+    });
+    _videos
+      ..clear()
+      ..addAll(indexed.map((e) => e.video));
+    _videoKeys
+      ..clear()
+      ..addAll(indexed.map((e) => e.key));
   }
 
   void _startExtraction({bool clearCache = false}) {
@@ -974,41 +1043,50 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
 
     setState(() {
       _videos.clear();
-      _seenKeys.clear();
+      _videoKeys.clear();
+      _videoByKey.clear();
+      _sharedSubtitlesByGroup.clear();
+      _sharedSubtitleKeysByGroup.clear();
       _cloudflareError = null;
       _autoOpened = false;
+      _isOpeningPlayer = false;
+      _userHasScrolled = false;
       _isLoading = true;
     });
 
-    if (widget.episode.servers != null && widget.episode.servers!.isNotEmpty) {
-      _applyVideos(widget.episode.servers!);
-      _finalizeExtraction();
-      return;
+    if (widget.testVideoStream == null) {
+      if (widget.episode.servers != null && widget.episode.servers!.isNotEmpty) {
+        _applyVideos(widget.episode.servers!);
+        _finalizeExtraction();
+        return;
+      }
+
+      final cachedEntry = _videoCache[_cacheKey];
+      if (cachedEntry != null &&
+          cachedEntry.videos.isNotEmpty &&
+          DateTime.now().difference(cachedEntry.cachedAt) < _kVideoCacheTtl &&
+          !cachedEntry.videos.any((v) => _isLocalhostVideoUrl(v.url))) {
+        widget.episode.servers = cachedEntry.videos;
+        _applyVideos(cachedEntry.videos);
+        _finalizeExtraction();
+        return;
+      }
+      if (cachedEntry != null) {
+        _videoCache.remove(_cacheKey);
+      }
     }
 
-    final cachedEntry = _videoCache[_cacheKey];
-    if (cachedEntry != null &&
-        cachedEntry.videos.isNotEmpty &&
-        DateTime.now().difference(cachedEntry.cachedAt) < _kVideoCacheTtl &&
-        !cachedEntry.videos.any((v) => _isLocalhostVideoUrl(v.url))) {
-      widget.episode.servers = cachedEntry.videos;
-      _applyVideos(cachedEntry.videos);
-      _finalizeExtraction();
-      return;
-    }
-    if (cachedEntry != null) {
-      _videoCache.remove(_cacheKey);
-    }
-
-    _subscription = _streamVideosForEpisode(
-      widget.source,
-      widget.episode,
-    ).listen(
+    final stream = widget.testVideoStream ??
+        _streamVideosForEpisode(
+          widget.source,
+          widget.episode,
+        );
+    _subscription = stream.listen(
       (batch) {
         if (!mounted) return;
         final wasEmpty = _videos.isEmpty;
-        final added = _applyVideos(batch);
-        if (added) {
+        final addedNewVideo = _applyVideos(batch);
+        if (addedNewVideo) {
           _scheduleUiRefresh(immediate: wasEmpty);
         }
       },
@@ -1024,56 +1102,50 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
   }
 
   bool _applyVideos(List<Video> batch) {
-    var changed = false;
+    final isCloudStream = widget.source.methods is CloudStreamSourceMethods;
+    var addedNewVideo = false;
     for (final v in batch) {
       final cleanUrl = v.url.trim();
       if (cleanUrl.isEmpty || cleanUrl.toLowerCase() == 'null') continue;
       final dedupeKey = _videoDedupeKey(v);
-      if (_seenKeys.add(dedupeKey)) {
+      final existing = _videoByKey[dedupeKey];
+      if (existing == null) {
+        if (isCloudStream) {
+          _collectSubtitlesForGroup(v, v.subtitles);
+        }
         v.subtitles = deduplicateTracks(v.subtitles);
+        _videoByKey[dedupeKey] = v;
+        _videoKeys.add(dedupeKey);
         _videos.add(v);
-        changed = true;
+        addedNewVideo = true;
       } else if (v.subtitles != null && v.subtitles!.isNotEmpty) {
-        final existingIdx = _videos.indexWhere(
-          (existing) => _videoDedupeKey(existing) == dedupeKey,
-        );
-        if (existingIdx != -1) {
-          final existing = _videos[existingIdx];
-          final beforeLen = existing.subtitles?.length ?? 0;
-          final merged = deduplicateTracks([
-            ...(existing.subtitles ?? const <Track>[]),
-            ...v.subtitles!,
-          ]);
-          if (merged.length != beforeLen) {
-            existing.subtitles = merged;
-            changed = true;
+        if (isCloudStream) {
+          _collectSubtitlesForGroup(existing, v.subtitles);
+        }
+        // Only append unseen tracks during live streaming; full dedupe happens on finalize/open.
+        final curSubs = existing.subtitles ?? const <Track>[];
+        if (v.subtitles!.length > curSubs.length) {
+          final seen = curSubs
+              .map((t) => canonicalSubtitleKey(t.file))
+              .where((k) => k.isNotEmpty)
+              .toSet();
+          List<Track>? nextSubs;
+          for (final t in v.subtitles!) {
+            final clean = normalizeSubtitleUrl(t.file);
+            if (clean == null) continue;
+            final key = canonicalSubtitleKey(clean);
+            if (key.isNotEmpty && seen.add(key)) {
+              nextSubs ??= List<Track>.from(curSubs);
+              nextSubs.add(Track(file: clean, label: canonicalSubtitleLabel(t.label)));
+            }
+          }
+          if (nextSubs != null) {
+            existing.subtitles = nextSubs;
           }
         }
       }
     }
-    if (changed && _videos.isNotEmpty) {
-      if (widget.source.methods is CloudStreamSourceMethods) {
-        _mergeSubtitlesAcrossVideos(_videos);
-      }
-      final isAniyomi = widget.source.methods is AniyomiSourceMethods;
-      final indexed = _videos.asMap().entries.toList();
-      indexed.sort((a, b) {
-        final prefA = _isVideoPreferred(a.value) ? 1 : 0;
-        final prefB = _isVideoPreferred(b.value) ? 1 : 0;
-        if (prefA != prefB) return prefB.compareTo(prefA);
-        if (!isAniyomi) {
-          final scoreDiff = _extractResolutionScore(
-            b.value,
-          ).compareTo(_extractResolutionScore(a.value));
-          if (scoreDiff != 0) return scoreDiff;
-        }
-        return a.key.compareTo(b.key);
-      });
-      _videos
-        ..clear()
-        ..addAll(indexed.map((e) => e.value));
-    }
-    return changed;
+    return addedNewVideo;
   }
 
   void _finalizeExtraction() {
@@ -1081,7 +1153,16 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
     _uiThrottleTimer?.cancel();
     _uiThrottleTimer = null;
     _pendingUiRefresh = false;
-    if (_videos.isNotEmpty &&
+    if (widget.source.methods is CloudStreamSourceMethods && _videos.isNotEmpty) {
+      for (final video in _videos) {
+        _applySharedSubtitlesToVideo(video);
+      }
+    }
+    if (!_userHasScrolled) {
+      _sortVideosStable();
+    }
+    if (widget.testVideoStream == null &&
+        _videos.isNotEmpty &&
         !_videos.any((v) => _isLocalhostVideoUrl(v.url))) {
       _putVideoCache(_cacheKey, List<Video>.from(_videos));
       widget.episode.servers = List<Video>.from(_videos);
@@ -1098,8 +1179,16 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
   }
 
   void _openPlayer(int index) {
-    if (!mounted || index < 0 || index >= _videos.length) return;
+    if (!mounted || _isOpeningPlayer || index < 0 || index >= _videos.length) {
+      return;
+    }
+    _isOpeningPlayer = true;
     unawaited(_subscription?.cancel());
+    if (widget.source.methods is CloudStreamSourceMethods) {
+      for (final video in _videos) {
+        _applySharedSubtitlesToVideo(video);
+      }
+    }
     final selected = _videos[index];
     saveCustomData(
       _lastSourceKey,
@@ -1145,6 +1234,86 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
     if (solved && mounted) {
       _startExtraction(clearCache: true);
     }
+  }
+
+  Widget _buildSourceList(ColorScheme theme) {
+    return Flexible(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxHeight = constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : MediaQuery.sizeOf(context).height * 0.65;
+          final targetHeight = (_videos.length * _estimatedSourceCardHeight) + 16.0;
+          final listHeight = targetHeight < maxHeight ? targetHeight : maxHeight;
+          return SizedBox(
+            height: listHeight,
+            child: NotificationListener<UserScrollNotification>(
+              onNotification: (notification) {
+                if (!_userHasScrolled &&
+                    notification.direction != ScrollDirection.idle) {
+                  _userHasScrolled = true;
+                }
+                return false;
+              },
+              child: ListView.builder(
+                physics: const ClampingScrollPhysics(),
+                cacheExtent: 240,
+                padding: const EdgeInsets.only(bottom: 8),
+                itemCount: _videos.length,
+                itemBuilder: (context, index) {
+                  final item = _videos[index];
+                  return RepaintBoundary(
+                    key: ValueKey(_videoKeys[index]),
+                    child: Card(
+                      margin: const EdgeInsets.symmetric(
+                        vertical: 6,
+                        horizontal: 16,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      elevation: 2,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => _openPlayer(index),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  item.title ?? item.quality,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Icon(
+                                Icons.play_arrow,
+                                size: 24,
+                                color: theme.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -1294,45 +1463,7 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
               ),
             ),
           ),
-        ...List.generate(
-          _videos.length,
-          (index) {
-            final item = _videos[index];
-            return Card(
-              margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              elevation: 4,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () => _openPlayer(index),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          item.title ?? item.quality,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      Icon(
-                        Icons.play_arrow,
-                        size: 24,
-                        color: theme.primary,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
+        if (_videos.isNotEmpty) _buildSourceList(theme),
       ],
     );
   }

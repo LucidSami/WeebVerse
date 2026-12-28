@@ -1142,18 +1142,24 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
 
                 val pendingVideos = java.util.concurrent.ConcurrentLinkedQueue<Any?>()
                 val flushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+                val maxEventsPerFrame = 10
 
                 val flushRunnable = object : Runnable {
                     override fun run() {
                         flushScheduled.set(false)
                         if (!active.get()) return
-                        while (pendingVideos.isNotEmpty()) {
+                        var sent = 0
+                        while (sent < maxEventsPerFrame) {
                             val item = pendingVideos.poll() ?: break
+                            sent++
                             try {
                                 events?.success(item)
                             } catch (t: Throwable) {
                                 Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
                             }
+                        }
+                        if (pendingVideos.isNotEmpty() && active.get() && flushScheduled.compareAndSet(false, true)) {
+                            mainHandler.post(this)
                         }
                     }
                 }
@@ -1192,17 +1198,26 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 call("csGetVideoListStream", ctx, apiName, url, proxyCallback, parameters)
 
                 active.set(false)
-                mainHandler.post {
-                    while (pendingVideos.isNotEmpty()) {
-                        val item = pendingVideos.poll() ?: break
-                        try {
-                            events?.success(item)
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                val drainAndClose = object : Runnable {
+                    override fun run() {
+                        var sent = 0
+                        while (sent < maxEventsPerFrame) {
+                            val item = pendingVideos.poll() ?: break
+                            sent++
+                            try {
+                                events?.success(item)
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                            }
+                        }
+                        if (pendingVideos.isNotEmpty()) {
+                            mainHandler.post(this)
+                        } else {
+                            runCatching { events?.endOfStream() }
                         }
                     }
-                    runCatching { events?.endOfStream() }
                 }
+                mainHandler.post(drainAndClose)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 active.set(false)
                 throw e
@@ -1264,18 +1279,24 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
 
                 val pendingVideos = java.util.concurrent.ConcurrentLinkedQueue<Any?>()
                 val flushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+                val maxEventsPerFrame = 10
 
                 val flushRunnable = object : Runnable {
                     override fun run() {
                         flushScheduled.set(false)
                         if (!active.get()) return
-                        while (pendingVideos.isNotEmpty()) {
+                        var sent = 0
+                        while (sent < maxEventsPerFrame) {
                             val item = pendingVideos.poll() ?: break
+                            sent++
                             try {
                                 events?.success(item)
                             } catch (t: Throwable) {
                                 Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
                             }
+                        }
+                        if (pendingVideos.isNotEmpty() && active.get() && flushScheduled.compareAndSet(false, true)) {
+                            mainHandler.post(this)
                         }
                     }
                 }
@@ -1314,17 +1335,26 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                 call("aniyomiGetVideoListStream", ctx, sourceId, episode, proxyCallback, parameters)
 
                 active.set(false)
-                mainHandler.post {
-                    while (pendingVideos.isNotEmpty()) {
-                        val item = pendingVideos.poll() ?: break
-                        try {
-                            events?.success(item)
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                val drainAndClose = object : Runnable {
+                    override fun run() {
+                        var sent = 0
+                        while (sent < maxEventsPerFrame) {
+                            val item = pendingVideos.poll() ?: break
+                            sent++
+                            try {
+                                events?.success(item)
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Dropped non-serializable stream event: ${t.message}")
+                            }
+                        }
+                        if (pendingVideos.isNotEmpty()) {
+                            mainHandler.post(this)
+                        } else {
+                            runCatching { events?.endOfStream() }
                         }
                     }
-                    runCatching { events?.endOfStream() }
                 }
+                mainHandler.post(drainAndClose)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 active.set(false)
                 throw e

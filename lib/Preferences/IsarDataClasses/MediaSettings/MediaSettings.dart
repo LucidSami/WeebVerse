@@ -73,17 +73,28 @@ class MediaSettings {
   }
 
   factory MediaSettings.fromJson(Map<String, dynamic> json) {
+    final rawPlayer = json['playerSettings'];
+    final rawReader = json['readerSettings'];
+    final rawScanlators = json['selectedScanlators'];
     return MediaSettings(
-      navBarIndex: json['navBarIndex'],
-      lastUsedSource: json['lastUsedSource'],
-      viewType: json['viewType'],
-      isReverse: json['isReverse'],
-      server: json['server'],
-      selectedScanlators: json['selectedScanlators'],
-      playerSetting: PlayerSettings.fromJson(
-          json['playerSettings'] as Map<String, dynamic>),
-      readerSetting: ReaderSettings.fromJson(
-          json['playerSettings'] as Map<String, dynamic>),
+      navBarIndex: (json['navBarIndex'] as num?)?.toInt() ?? 0,
+      lastUsedSource: json['lastUsedSource'] as String?,
+      viewType: (json['viewType'] as num?)?.toInt() ?? 0,
+      isReverse: json['isReverse'] as bool? ?? false,
+      server: json['server'] as String?,
+      selectedScanlators: rawScanlators is List
+          ? rawScanlators.map((e) => e.toString()).toList()
+          : null,
+      playerSetting: rawPlayer is Map<String, dynamic>
+          ? PlayerSettings.fromJson(rawPlayer)
+          : (rawPlayer is Map
+              ? PlayerSettings.fromJson(Map<String, dynamic>.from(rawPlayer))
+              : null),
+      readerSetting: rawReader is Map<String, dynamic>
+          ? ReaderSettings.fromJson(rawReader)
+          : (rawReader is Map
+              ? ReaderSettings.fromJson(Map<String, dynamic>.from(rawReader))
+              : null),
     );
   }
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import '../Api/Anilist/Anilist.dart';
 import '../Api/Anilist/AnilistMutations.dart';
@@ -199,6 +200,110 @@ class TrackSyncManager {
     }
   }
 
+  _TrackSnapshot? _lookupSnapshot(Media media, {DateTime? newerThan}) {
+    final isAnime = _isMediaAnime(media);
+    final snap = _recentSnapshots[_typedKey(media.id, isAnime)] ??
+        (media.idMAL != null
+            ? _recentSnapshots[_typedKey(media.idMAL!, isAnime)]
+            : null) ??
+        (media.idAnilist != null
+            ? _recentSnapshots[_typedKey(media.idAnilist!, isAnime)]
+            : null);
+    if (snap == null) return null;
+    if (newerThan != null && !snap.timestamp.isAfter(newerThan)) return null;
+    return snap;
+  }
+
+  /// Applies recent local tracking snapshots onto [map] and removes entries
+  /// whose resolved status no longer belongs in status-scoped home buckets
+  /// (for example, evicting COMPLETED shows from Continue Watching).
+  void reconcileHomeMap(
+    Map<String, List<Media>> map, {
+    bool isMal = false,
+    DateTime? newerThan,
+  }) {
+    if (map.isEmpty) return;
+
+    bool isContinueStatus(String status) {
+      final norm = status.toLowerCase().replaceAll(' ', '_');
+      return norm == 'current' ||
+          norm == 'watching' ||
+          norm == 'reading' ||
+          norm == 'repeating' ||
+          norm == 'rewatching' ||
+          norm == 'rereading';
+    }
+
+    bool isPlannedStatus(String status) {
+      final norm = status.toLowerCase().replaceAll(' ', '_');
+      return norm == 'planning' ||
+          norm == 'plan_to_watch' ||
+          norm == 'plan_to_read';
+    }
+
+    bool isOnHoldStatus(String status) {
+      final norm = status.toLowerCase().replaceAll(' ', '_');
+      return norm == 'on_hold' || norm == 'onhold' || norm == 'paused';
+    }
+
+    bool isDroppedStatus(String status) {
+      final norm = status.toLowerCase().replaceAll(' ', '_');
+      return norm == 'dropped';
+    }
+
+    for (final entry in map.entries) {
+      final key = entry.key;
+      final list = entry.value;
+      if (list.isEmpty) continue;
+
+      final isContinueBucket = isMal
+          ? (key == 'Watching' || key == 'Reading')
+          : (key == 'currentAnime' || key == 'currentManga');
+      final isPlannedBucket = isMal
+          ? (key == 'PlanToWatch' || key == 'PlanToRead')
+          : (key == 'currentAnimePlanned' || key == 'currentMangaPlanned');
+      final isOnHoldBucket = isMal &&
+          (key == 'OnHold' || key == 'OnHoldReading');
+      final isDroppedBucket = isMal &&
+          (key == 'Dropped' || key == 'DroppedReading');
+      final isStatusBucket = isContinueBucket ||
+          isPlannedBucket ||
+          isOnHoldBucket ||
+          isDroppedBucket;
+
+      for (var i = list.length - 1; i >= 0; i--) {
+        final media = list[i];
+        if (media.simkl) continue;
+        final snap = _lookupSnapshot(media, newerThan: newerThan);
+        if (newerThan != null) {
+          applyToMediaIfNewerThan(media, newerThan);
+        } else {
+          applyToMedia(media);
+        }
+
+        if (!isStatusBucket) continue;
+
+        if (snap != null && snap.deleted) {
+          list.removeAt(i);
+          continue;
+        }
+
+        final status = media.userStatus;
+        if (status == null || status.trim().isEmpty) continue;
+
+        if (isContinueBucket && !isContinueStatus(status)) {
+          list.removeAt(i);
+        } else if (isPlannedBucket && !isPlannedStatus(status)) {
+          list.removeAt(i);
+        } else if (isOnHoldBucket && !isOnHoldStatus(status)) {
+          list.removeAt(i);
+        } else if (isDroppedBucket && !isDroppedStatus(status)) {
+          list.removeAt(i);
+        }
+      }
+    }
+  }
+
   /// Overlays the most recent local mutation snapshot (progress, status, score,
   /// or deletion) onto [media], supporting both increments and resets.
   void applyToMedia(Media media) {
@@ -324,10 +429,12 @@ class TrackSyncManager {
     Map<String, List<Media>> map, {
     Duration fallbackTtl = const Duration(minutes: 30),
   }) {
+    if (map.isEmpty) return;
     final hasAnyData = map.values.any((list) => list.isNotEmpty);
-    if (!hasAnyData) return;
+    final existingTtl = ApiCacheManager.instance.remainingTtl(cacheKey);
+    if (!hasAnyData && existingTtl == null) return;
     try {
-      final ttl = ApiCacheManager.instance.remainingTtl(cacheKey) ?? fallbackTtl;
+      final ttl = existingTtl ?? fallbackTtl;
       ApiCacheManager.instance.set(
         cacheKey,
         MediaMapWrapper(mediaMap: map).toJson(),
@@ -336,6 +443,29 @@ class TrackSyncManager {
     } catch (e) {
       debugPrint('TrackSyncManager write-through error for $cacheKey: $e');
     }
+  }
+
+  bool _isInPersistentFrameCallbacks() {
+    try {
+      return SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _runOutsideBuildPhase(VoidCallback action) {
+    if (_isInPersistentFrameCallbacks()) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        try {
+          action();
+        } catch (e) {
+          debugPrint('TrackSyncManager deferred UI sync error: $e');
+        }
+      });
+      return;
+    }
+    action();
   }
 
   void _patchCachedHomeMap(
@@ -427,7 +557,9 @@ class TrackSyncManager {
       if (changed) {
         _writeThroughHomeCache(cacheKey, map);
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('TrackSyncManager _patchCachedHomeMap error for $cacheKey: $e');
+    }
   }
 
   void _invalidateMediaCaches(Media media, {bool preserveHomeCaches = false}) {
@@ -583,49 +715,50 @@ class TrackSyncManager {
     // 1. Invalidate non-home derived caches; home caches are patched write-through below.
     _invalidateMediaCaches(media, preserveHomeCaches: true);
 
-    bool wroteAnilistHome = false;
-    bool wroteMalHome = false;
+    void applyLiveUiUpdates() {
+      bool wroteAnilistHome = false;
+      bool wroteMalHome = false;
 
-    // 2. Optimistically update AnilistHomeScreen in memory
-    try {
-      if (Get.isRegistered<AnilistHomeScreen>(tag: "AnilistHomeScreen")) {
-        final anilistHome = Get.find<AnilistHomeScreen>(tag: "AnilistHomeScreen");
+      // 2. Optimistically update AnilistHomeScreen in memory
+      try {
+        if (Get.isRegistered<AnilistHomeScreen>(tag: "AnilistHomeScreen")) {
+          final anilistHome = Get.find<AnilistHomeScreen>(tag: "AnilistHomeScreen");
 
-        final anilistId = media.idAnilist ??
-            (!media.mal ? media.id : _malToAnilistIdMap[_typedKey(media.id, isAnime)]);
-        final effectiveAnilistId = (anilistId != null && anilistId > 0) ? anilistId : (!media.mal ? media.id : null);
+          final anilistId = media.idAnilist ??
+              (!media.mal ? media.id : _malToAnilistIdMap[_typedKey(media.id, isAnime)]);
+          final effectiveAnilistId = (anilistId != null && anilistId > 0) ? anilistId : (!media.mal ? media.id : null);
 
-        Media createAnilistCard() => Media(
-          id: effectiveAnilistId ?? media.id,
-          idMAL: media.idMAL ?? (media.mal ? media.id : _anilistToMalIdMap[_typedKey(media.id, isAnime)]),
-          idAnilist: effectiveAnilistId,
-          mal: false,
-          name: media.name,
-          nameRomaji: media.nameRomaji,
-          userPreferredName: media.userPreferredName,
-          cover: media.cover,
-          banner: media.banner,
-          anime: isAnime ? (media.anime ?? Anime()) : null,
-          manga: !isAnime ? (media.manga ?? Manga()) : null,
-          format: media.format,
-          typeMAL: media.typeMAL,
-          status: media.status,
-          meanScore: media.meanScore,
-          genres: media.genres,
-          airingAtTimestamp: media.airingAtTimestamp,
-          timeUntilAiring: media.timeUntilAiring,
-          userProgress: progress,
-          userScore: score ?? media.userScore,
-          userStatus: status ?? 'CURRENT',
-          userRepeat: media.userRepeat,
-          userStartedAt: media.userStartedAt,
-          userCompletedAt: media.userCompletedAt,
-          notes: media.notes,
-          isListPrivate: media.isListPrivate,
-          isFav: media.isFav,
-          cameFromContinue: true,
-          cameFromHome: true,
-        );
+          Media createAnilistCard() => Media(
+            id: effectiveAnilistId ?? media.id,
+            idMAL: media.idMAL ?? (media.mal ? media.id : _anilistToMalIdMap[_typedKey(media.id, isAnime)]),
+            idAnilist: effectiveAnilistId,
+            mal: false,
+            name: media.name,
+            nameRomaji: media.nameRomaji,
+            userPreferredName: media.userPreferredName,
+            cover: media.cover,
+            banner: media.banner,
+            anime: isAnime ? (media.anime ?? Anime()) : null,
+            manga: !isAnime ? (media.manga ?? Manga()) : null,
+            format: media.format,
+            typeMAL: media.typeMAL,
+            status: media.status,
+            meanScore: media.meanScore,
+            genres: media.genres,
+            airingAtTimestamp: media.airingAtTimestamp,
+            timeUntilAiring: media.timeUntilAiring,
+            userProgress: progress,
+            userScore: score ?? media.userScore,
+            userStatus: status ?? 'CURRENT',
+            userRepeat: media.userRepeat,
+            userStartedAt: media.userStartedAt,
+            userCompletedAt: media.userCompletedAt,
+            notes: media.notes,
+            isListPrivate: media.isListPrivate,
+            isFav: media.isFav,
+            cameFromContinue: true,
+            cameFromHome: true,
+          );
 
           void updateAnilistList(Rx<List<Media>?> rxList, {
             required bool shouldContain,
@@ -647,6 +780,12 @@ class TrackSyncManager {
                 }
                 if (media.idAnilist != null && media.idAnilist! > 0) {
                   existing.idAnilist ??= media.idAnilist;
+                }
+                if (existing.anime != null && media.anime?.totalEpisodes != null && media.anime!.totalEpisodes! > 0) {
+                  existing.anime!.totalEpisodes ??= media.anime!.totalEpisodes;
+                }
+                if (existing.manga != null && media.manga?.totalChapters != null && media.manga!.totalChapters! > 0) {
+                  existing.manga!.totalChapters ??= media.manga!.totalChapters;
                 }
                 // Deduplicate any extra card added before cross-provider ID resolution
                 for (int i = updated.length - 1; i >= 0; i--) {
@@ -710,209 +849,225 @@ class TrackSyncManager {
             });
             wroteAnilistHome = true;
           }
+        }
+      } catch (e) {
+        debugPrint("Optimistic update error for AniList home: $e");
       }
-    } catch (e) {
-      debugPrint("Optimistic update error for AniList home: $e");
-    }
 
-    // 3. Optimistically update MalHomeScreen in memory
-    try {
-      if (Get.isRegistered<MalHomeScreen>(tag: "MalHomeScreen")) {
-        final malHome = Get.find<MalHomeScreen>(tag: "MalHomeScreen");
+      // 3. Optimistically update MalHomeScreen in memory
+      try {
+        if (Get.isRegistered<MalHomeScreen>(tag: "MalHomeScreen")) {
+          final malHome = Get.find<MalHomeScreen>(tag: "MalHomeScreen");
 
-        final malId = media.idMAL ??
-            (media.mal ? media.id : _anilistToMalIdMap[_typedKey(media.id, isAnime)]);
-        final effectiveMalId = (malId != null && malId > 0) ? malId : (media.mal ? media.id : null);
+          final malId = media.idMAL ??
+              (media.mal ? media.id : _anilistToMalIdMap[_typedKey(media.id, isAnime)]);
+          final effectiveMalId = (malId != null && malId > 0) ? malId : (media.mal ? media.id : null);
 
-        Media createMalCard() => Media(
-          id: effectiveMalId ?? media.id,
-          idMAL: effectiveMalId,
-          idAnilist: media.idAnilist ?? (!media.mal ? media.id : _malToAnilistIdMap[_typedKey(media.id, isAnime)]),
-          mal: true,
-          name: media.name,
-          nameRomaji: media.nameRomaji,
-          userPreferredName: media.userPreferredName,
-          cover: media.cover,
-          banner: media.banner,
-          anime: isAnime ? (media.anime ?? Anime()) : null,
-          manga: !isAnime ? (media.manga ?? Manga()) : null,
-          format: media.format,
-          typeMAL: media.typeMAL,
-          status: media.status,
-          meanScore: media.meanScore,
-          genres: media.genres,
-          airingAtTimestamp: media.airingAtTimestamp,
-          timeUntilAiring: media.timeUntilAiring,
-          userProgress: progress,
-          userScore: score ?? media.userScore,
-          userStatus: status ?? (isAnime ? 'watching' : 'reading'),
-          userRepeat: media.userRepeat,
-          userStartedAt: media.userStartedAt,
-          userCompletedAt: media.userCompletedAt,
-          notes: media.notes,
-          isListPrivate: media.isListPrivate,
-          isFav: media.isFav,
-          cameFromContinue: true,
-          cameFromHome: true,
-        );
+          Media createMalCard() => Media(
+            id: effectiveMalId ?? media.id,
+            idMAL: effectiveMalId,
+            idAnilist: media.idAnilist ?? (!media.mal ? media.id : _malToAnilistIdMap[_typedKey(media.id, isAnime)]),
+            mal: true,
+            name: media.name,
+            nameRomaji: media.nameRomaji,
+            userPreferredName: media.userPreferredName,
+            cover: media.cover,
+            banner: media.banner,
+            anime: isAnime ? (media.anime ?? Anime()) : null,
+            manga: !isAnime ? (media.manga ?? Manga()) : null,
+            format: media.format,
+            typeMAL: media.typeMAL,
+            status: media.status,
+            meanScore: media.meanScore,
+            genres: media.genres,
+            airingAtTimestamp: media.airingAtTimestamp,
+            timeUntilAiring: media.timeUntilAiring,
+            userProgress: progress,
+            userScore: score ?? media.userScore,
+            userStatus: status ?? (isAnime ? 'watching' : 'reading'),
+            userRepeat: media.userRepeat,
+            userStartedAt: media.userStartedAt,
+            userCompletedAt: media.userCompletedAt,
+            notes: media.notes,
+            isListPrivate: media.isListPrivate,
+            isFav: media.isFav,
+            cameFromContinue: true,
+            cameFromHome: true,
+          );
 
-        void updateMalList(Rx<List<Media>?> rxList, {
-          required bool shouldContain,
-          bool moveToTop = false,
-        }) {
-          final list = rxList.value ?? [];
-          final updated = List<Media>.from(list);
-          final existingIdx = updated.indexWhere((m) => _matchesMedia(m, media));
+          void updateMalList(Rx<List<Media>?> rxList, {
+            required bool shouldContain,
+            bool moveToTop = false,
+          }) {
+            final list = rxList.value ?? [];
+            final updated = List<Media>.from(list);
+            final existingIdx = updated.indexWhere((m) => _matchesMedia(m, media));
 
-          if (shouldContain) {
-            if (existingIdx >= 0) {
-              final existing = updated[existingIdx]
-                ..userProgress = progress
-                ..userStatus = status ?? updated[existingIdx].userStatus
-                ..userScore = score ?? updated[existingIdx].userScore;
-              if (media.idMAL != null && media.idMAL! > 0) {
-                existing.idMAL ??= media.idMAL;
-              }
-              if (media.idAnilist != null && media.idAnilist! > 0) {
-                existing.idAnilist ??= media.idAnilist;
-              }
-              for (int i = updated.length - 1; i >= 0; i--) {
-                if (i != existingIdx && _matchesMedia(updated[i], media)) {
-                  updated.removeAt(i);
+            if (shouldContain) {
+              if (existingIdx >= 0) {
+                final existing = updated[existingIdx]
+                  ..userProgress = progress
+                  ..userStatus = status ?? updated[existingIdx].userStatus
+                  ..userScore = score ?? updated[existingIdx].userScore;
+                if (media.idMAL != null && media.idMAL! > 0) {
+                  existing.idMAL ??= media.idMAL;
                 }
-              }
-              final currentIdx = updated.indexOf(existing);
-              if (moveToTop && currentIdx > 0) {
-                updated.removeAt(currentIdx);
-                updated.insert(0, existing);
+                if (media.idAnilist != null && media.idAnilist! > 0) {
+                  existing.idAnilist ??= media.idAnilist;
+                }
+                if (existing.anime != null && media.anime?.totalEpisodes != null && media.anime!.totalEpisodes! > 0) {
+                  existing.anime!.totalEpisodes ??= media.anime!.totalEpisodes;
+                }
+                if (existing.manga != null && media.manga?.totalChapters != null && media.manga!.totalChapters! > 0) {
+                  existing.manga!.totalChapters ??= media.manga!.totalChapters;
+                }
+                for (int i = updated.length - 1; i >= 0; i--) {
+                  if (i != existingIdx && _matchesMedia(updated[i], media)) {
+                    updated.removeAt(i);
+                  }
+                }
+                final currentIdx = updated.indexOf(existing);
+                if (moveToTop && currentIdx > 0) {
+                  updated.removeAt(currentIdx);
+                  updated.insert(0, existing);
+                }
+              } else {
+                updated.insert(0, createMalCard());
               }
             } else {
-              updated.insert(0, createMalCard());
+              updated.removeWhere((m) => _matchesMedia(m, media));
             }
+
+            rxList.value = updated;
+            rxList.refresh();
+          }
+
+          final normMalStatus = (status ?? '').toLowerCase().replaceAll(' ', '_');
+          final isContinueMal = normMalStatus == 'watching' ||
+              normMalStatus == 'reading' ||
+              normMalStatus == 'current' ||
+              normMalStatus == 'repeating' ||
+              normMalStatus == 'rewatching' ||
+              normMalStatus == 'rereading';
+          final isPlannedMal = normMalStatus == 'plan_to_watch' || normMalStatus == 'plan_to_read' || normMalStatus == 'planning';
+          final isOnHoldMal = normMalStatus == 'on_hold' || normMalStatus == 'onhold' || normMalStatus == 'paused';
+          final isDroppedMal = normMalStatus == 'dropped';
+
+          if (isAnime) {
+            updateMalList(malHome.animeContinue, shouldContain: isContinueMal, moveToTop: true);
+            updateMalList(malHome.animePlanned, shouldContain: isPlannedMal, moveToTop: true);
+            updateMalList(malHome.animeOnHold, shouldContain: isOnHoldMal, moveToTop: true);
+            updateMalList(malHome.animeDropped, shouldContain: isDroppedMal, moveToTop: true);
           } else {
-            updated.removeWhere((m) => _matchesMedia(m, media));
+            updateMalList(malHome.mangaContinue, shouldContain: isContinueMal, moveToTop: true);
+            updateMalList(malHome.mangaPlanned, shouldContain: isPlannedMal, moveToTop: true);
+            updateMalList(malHome.mangaOnHold, shouldContain: isOnHoldMal, moveToTop: true);
+            updateMalList(malHome.mangaDropped, shouldContain: isDroppedMal, moveToTop: true);
           }
-
-          rxList.value = updated;
-          rxList.refresh();
-        }
-
-        final normMalStatus = (status ?? '').toLowerCase().replaceAll(' ', '_');
-        final isContinueMal = normMalStatus == 'watching' ||
-            normMalStatus == 'reading' ||
-            normMalStatus == 'current' ||
-            normMalStatus == 'repeating' ||
-            normMalStatus == 'rewatching' ||
-            normMalStatus == 'rereading';
-        final isPlannedMal = normMalStatus == 'plan_to_watch' || normMalStatus == 'plan_to_read' || normMalStatus == 'planning';
-        final isOnHoldMal = normMalStatus == 'on_hold' || normMalStatus == 'onhold' || normMalStatus == 'paused';
-        final isDroppedMal = normMalStatus == 'dropped';
-
-        if (isAnime) {
-          updateMalList(malHome.animeContinue, shouldContain: isContinueMal, moveToTop: true);
-          updateMalList(malHome.animePlanned, shouldContain: isPlannedMal, moveToTop: true);
-          updateMalList(malHome.animeOnHold, shouldContain: isOnHoldMal, moveToTop: true);
-          updateMalList(malHome.animeDropped, shouldContain: isDroppedMal, moveToTop: true);
-        } else {
-          updateMalList(malHome.mangaContinue, shouldContain: isContinueMal, moveToTop: true);
-          updateMalList(malHome.mangaPlanned, shouldContain: isPlannedMal, moveToTop: true);
-          updateMalList(malHome.mangaOnHold, shouldContain: isOnHoldMal, moveToTop: true);
-          updateMalList(malHome.mangaDropped, shouldContain: isDroppedMal, moveToTop: true);
-        }
-        if (malHome.hidden.value != null) {
-          final hList = List<Media>.from(malHome.hidden.value!);
-          final hIdx = hList.indexWhere((m) => _matchesMedia(m, media));
-          if (hIdx >= 0) {
-            hList[hIdx]
-              ..userProgress = progress
-              ..userStatus = status ?? hList[hIdx].userStatus
-              ..userScore = score ?? hList[hIdx].userScore;
-            malHome.hidden.value = hList;
-            malHome.hidden.refresh();
+          if (malHome.hidden.value != null) {
+            final hList = List<Media>.from(malHome.hidden.value!);
+            final hIdx = hList.indexWhere((m) => _matchesMedia(m, media));
+            if (hIdx >= 0) {
+              hList[hIdx]
+                ..userProgress = progress
+                ..userStatus = status ?? hList[hIdx].userStatus
+                ..userScore = score ?? hList[hIdx].userScore;
+              malHome.hidden.value = hList;
+              malHome.hidden.refresh();
+            }
+          }
+          if (malHome.animeContinue.value != null) {
+            _writeThroughHomeCache('mal_home_page', {
+              'Watching': malHome.animeContinue.value ?? [],
+              'OnHold': malHome.animeOnHold.value ?? [],
+              'Dropped': malHome.animeDropped.value ?? [],
+              'PlanToWatch': malHome.animePlanned.value ?? [],
+              'Reading': malHome.mangaContinue.value ?? [],
+              'OnHoldReading': malHome.mangaOnHold.value ?? [],
+              'DroppedReading': malHome.mangaDropped.value ?? [],
+              'PlanToRead': malHome.mangaPlanned.value ?? [],
+              'hidden': malHome.hidden.value ?? [],
+            });
+            wroteMalHome = true;
           }
         }
-        if (malHome.animeContinue.value != null) {
-          _writeThroughHomeCache('mal_home_page', {
-            'Watching': malHome.animeContinue.value ?? [],
-            'OnHold': malHome.animeOnHold.value ?? [],
-            'Dropped': malHome.animeDropped.value ?? [],
-            'PlanToWatch': malHome.animePlanned.value ?? [],
-            'Reading': malHome.mangaContinue.value ?? [],
-            'OnHoldReading': malHome.mangaOnHold.value ?? [],
-            'DroppedReading': malHome.mangaDropped.value ?? [],
-            'PlanToRead': malHome.mangaPlanned.value ?? [],
-            'hidden': malHome.hidden.value ?? [],
-          });
-          wroteMalHome = true;
-        }
+      } catch (e) {
+        debugPrint("Optimistic update error for MAL home: $e");
       }
-    } catch (e) {
-      debugPrint("Optimistic update error for MAL home: $e");
-    }
 
-    if (!wroteAnilistHome) {
-      _patchCachedHomeMap('anilist_home_page', media, snap);
-    }
-    if (!wroteMalHome) {
-      _patchCachedHomeMap('mal_home_page', media, snap);
-    }
+      if (!wroteAnilistHome) {
+        _patchCachedHomeMap('anilist_home_page', media, snap);
+      }
+      if (!wroteMalHome) {
+        _patchCachedHomeMap('mal_home_page', media, snap);
+      }
 
-    // 4. Optimistically update active MediaListViewModels (tagged per service & type)
-    try {
-      final normStatus = (status ?? 'CURRENT').toLowerCase().replaceAll(' ', '_');
-      for (final vm in _findActiveMediaListViewModels()) {
-        final currentMap = vm.mediaList.value;
-        if (currentMap == null) continue;
-        final updatedMap = <String, List<Media>>{};
-        Media? matchedClone;
-        bool changed = false;
-        final targetKey = _matchingBucketKey(currentMap.keys, normStatus);
+      // 4. Optimistically update active MediaListViewModels (tagged per service & type)
+      try {
+        final normStatus = (status ?? 'CURRENT').toLowerCase().replaceAll(' ', '_');
+        for (final vm in _findActiveMediaListViewModels()) {
+          final currentMap = vm.mediaList.value;
+          if (currentMap == null) continue;
+          final updatedMap = <String, List<Media>>{};
+          Media? matchedClone;
+          bool changed = false;
+          final targetKey = _matchingBucketKey(currentMap.keys, normStatus);
 
-        for (final entry in currentMap.entries) {
-          final key = entry.key;
-          final list = List<Media>.from(entry.value);
-          final isAllBucket = key.toLowerCase() == 'all';
-          for (int i = list.length - 1; i >= 0; i--) {
-            final m = list[i];
-            if (_matchesMedia(m, media)) {
-              m.userProgress = progress;
-              if (status != null) m.userStatus = status;
-              if (score != null) m.userScore = score;
-              matchedClone ??= m;
-              changed = true;
-              if (!isAllBucket && targetKey != null && key != targetKey) {
-                list.removeAt(i);
+          for (final entry in currentMap.entries) {
+            final key = entry.key;
+            final list = List<Media>.from(entry.value);
+            final isAllBucket = key.toLowerCase() == 'all';
+            for (int i = list.length - 1; i >= 0; i--) {
+              final m = list[i];
+              if (_matchesMedia(m, media)) {
+                m.userProgress = progress;
+                if (status != null) m.userStatus = status;
+                if (score != null) m.userScore = score;
+                matchedClone ??= m;
+                changed = true;
+                if (!isAllBucket && targetKey != null && key != targetKey) {
+                  list.removeAt(i);
+                }
               }
             }
+            updatedMap[key] = list;
           }
-          updatedMap[key] = list;
-        }
 
-        if (targetKey != null && matchedClone != null) {
-          final targetList = updatedMap[targetKey] ?? <Media>[];
-          if (!targetList.any((m) => _matchesMedia(m, media))) {
-            targetList.insert(0, matchedClone);
-            updatedMap[targetKey] = targetList;
-            changed = true;
+          if (targetKey != null && matchedClone != null) {
+            final targetList = updatedMap[targetKey] ?? <Media>[];
+            if (!targetList.any((m) => _matchesMedia(m, media))) {
+              targetList.insert(0, matchedClone);
+              updatedMap[targetKey] = targetList;
+              changed = true;
+            }
+          }
+
+          if (changed) {
+            vm.mediaList.value = updatedMap;
+            vm.mediaList.refresh();
           }
         }
-
-        if (changed) {
-          vm.mediaList.value = updatedMap;
-          vm.mediaList.refresh();
-        }
+      } catch (e) {
+        debugPrint("Optimistic update error for MediaListViewModel: $e");
       }
-    } catch (e) {
-      debugPrint("Optimistic update error for MediaListViewModel: $e");
+
+      // 5. Trigger reactive refresh signals for detail & player screens
+      Refresh.trigger(media.id);
+      if (media.idMAL != null) {
+        Refresh.trigger(media.idMAL!);
+      }
+      if (media.idAnilist != null) {
+        Refresh.trigger(media.idAnilist!);
+      }
     }
 
-    // 5. Trigger reactive refresh signals for detail & player screens
-    Refresh.trigger(media.id);
-    if (media.idMAL != null) {
-      Refresh.trigger(media.idMAL!);
-    }
-    if (media.idAnilist != null) {
-      Refresh.trigger(media.idAnilist!);
+    if (_isInPersistentFrameCallbacks()) {
+      // Ensure disk caches reflect the new state immediately even if Rx updates wait for post-frame.
+      _patchCachedHomeMap('anilist_home_page', media, snap);
+      _patchCachedHomeMap('mal_home_page', media, snap);
+      _runOutsideBuildPhase(applyLiveUiUpdates);
+    } else {
+      applyLiveUiUpdates();
     }
   }
 
@@ -1213,9 +1368,24 @@ class TrackSyncManager {
       final primaryResult = media.mal ? malResultMedia : anilistResultMedia;
       final secondaryResult = media.mal ? anilistResultMedia : malResultMedia;
       final effective = primaryResult ?? secondaryResult;
+      final isRewatchTransition = oldStatus?.toUpperCase() == 'COMPLETED' &&
+          oldProgress != null &&
+          progress < oldProgress;
+      String? resolvedStatus;
       if (effective != null) {
         media.userProgress = effective.userProgress ?? media.userProgress;
-        media.userStatus = effective.userStatus ?? media.userStatus;
+        resolvedStatus = effective.userStatus ?? media.userStatus;
+        if (!isRewatchTransition &&
+            (anilistResultMedia?.userStatus?.toUpperCase() == 'COMPLETED' ||
+                malResultMedia?.userStatus?.toUpperCase() == 'COMPLETED') &&
+            (media.userProgress ?? progress) >= progress) {
+          resolvedStatus = 'COMPLETED';
+        }
+        if (resolvedStatus != null) {
+          media.userStatus = media.mal
+              ? _mapAnilistStatusToMal(resolvedStatus, isAnime)
+              : _mapMalStatusToAnilist(resolvedStatus);
+        }
         media.userRepeat = effective.userRepeat;
         if (effective.userStartedAt?.year != null) {
           media.userStartedAt = effective.userStartedAt;

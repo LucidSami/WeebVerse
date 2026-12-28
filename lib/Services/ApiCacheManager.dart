@@ -81,19 +81,22 @@ class ApiCacheManager {
   }
 
   /// Stores data in both memory and persistent disk with the given TTL.
+  ///
+  /// Normalizes JSON-encodable payloads before putting them into memory so
+  /// in-session memory hits match disk-decoded `Map<String, dynamic>` shapes
+  /// (for example `MediaMapWrapper.toJson()` containing nested model objects)
+  /// instead of throwing cast errors inside `fromJson`.
   void set(String key, dynamic data, {Duration ttl = const Duration(minutes: 15)}) {
     if (data == null) return;
     final expiry = DateTime.now().add(ttl).millisecondsSinceEpoch;
-    _putMemory(key, CacheEntry(data: data, expiryTime: expiry));
-
     try {
-      final jsonStr = jsonEncode({
-        'expiry': expiry,
-        'data': data,
-      });
-      saveCustomData('api_cache_$key', jsonStr);
+      final encodedData = jsonEncode(data);
+      final normalizedData = jsonDecode(encodedData);
+      _putMemory(key, CacheEntry(data: normalizedData, expiryTime: expiry));
+      saveCustomData('api_cache_$key', '{"expiry":$expiry,"data":$encodedData}');
     } catch (e) {
       debugPrint("ApiCacheManager save error for $key: $e");
+      _putMemory(key, CacheEntry(data: data, expiryTime: expiry));
     }
   }
 

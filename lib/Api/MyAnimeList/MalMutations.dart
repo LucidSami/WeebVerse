@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:weebverse/DataClass/Media.dart';
 import 'package:weebverse/Functions/Function.dart';
 import 'package:weebverse/Functions/string_extensions.dart';
@@ -84,11 +86,38 @@ class MalMutations extends Mutations {
     try {
       final response = await executeMutation(url, method: 'PUT', body: body);
       if (response != null && response.statusCode >= 200 && response.statusCode < 300) {
-        media.userProgress = progress;
-        media.userStatus = status;
-        if (isRewatch && isCompleted) {
-          media.userRepeat += 1;
+        var resolvedProgress = progress;
+        var resolvedStatus = status;
+        var resolvedRepeat = (isRewatch && isCompleted)
+            ? media.userRepeat + 1
+            : media.userRepeat;
+        if (response.body.trim().isNotEmpty) {
+          try {
+            final decoded = jsonDecode(response.body);
+            if (decoded is Map) {
+              final rawStatus = decoded['status']?.toString().trim();
+              if (rawStatus != null && rawStatus.isNotEmpty) {
+                resolvedStatus = rawStatus.toLowerCase();
+              }
+              final progressField = isAnime
+                  ? decoded['num_watched_episodes']
+                  : decoded['num_chapters_read'];
+              if (progressField is num) {
+                resolvedProgress = progressField.toInt();
+              }
+              final repeatField = isAnime
+                  ? decoded['num_times_rewatched']
+                  : decoded['num_times_reread'];
+              if (repeatField is num) {
+                resolvedRepeat = repeatField.toInt();
+              }
+            }
+          } catch (_) {}
         }
+
+        media.userProgress = resolvedProgress;
+        media.userStatus = resolvedStatus;
+        media.userRepeat = resolvedRepeat;
 
         if (progress > oldProgress) {
           final delta = progress - oldProgress;

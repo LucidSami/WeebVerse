@@ -67,11 +67,6 @@ class AnilistHomeScreen extends BaseHomeScreen {
         try {
           final decoded = MediaMapWrapper.fromJson(cached).mediaMap;
           if (decoded.isNotEmpty && decoded.values.any((items) => items.isNotEmpty)) {
-            for (final list in decoded.values) {
-              for (final m in list) {
-                TrackSyncManager.instance.applyToMedia(m);
-              }
-            }
             _setMediaList(decoded);
           }
         } catch (_) {}
@@ -136,6 +131,7 @@ class AnilistHomeScreen extends BaseHomeScreen {
   }
 
   void _setMediaList(Map<String, List<Media>> res) {
+    TrackSyncManager.instance.reconcileHomeMap(res, isMal: false);
     animeContinue.value = res["currentAnime"] ?? [];
     animeFav.value = res["favoriteAnime"] ?? [];
     animePlanned.value = res["currentAnimePlanned"] ?? [];
