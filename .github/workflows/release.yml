@@ -395,7 +395,10 @@ jobs:
       - name: Compute monotonic Android build number
         id: version
         run: |
-          BUILD_NUMBER=$((100 + ${{ github.run_number }}))
+          # Step by 10000 so consecutive runs are always strictly higher even across
+          # Flutter's split-per-abi offsets (+1000 armeabi-v7a, +2000 arm64-v8a, +4000 x86_64)
+          # and the un-offset universal APK.
+          BUILD_NUMBER=$(( (100 + ${{ github.run_number }}) * 10000 ))
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           echo "Using Android versionCode/build-number: $BUILD_NUMBER"
 
@@ -464,6 +467,18 @@ jobs:
             --dart-define=SIMKL_CLIENT_ID="${{ secrets.SIMKL_CLIENT_ID }}" \
             --dart-define=SIMKL_CLIENT_SECRET="${{ secrets.SIMKL_CLIENT_SECRET }}"
           cp build/app/outputs/flutter-apk/app-release.apk WeebVerse-Android-universal.apk
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          if [ -x "$BUILD_TOOLS/apksigner" ]; then
+            echo "=== Signing certificate fingerprint ==="
+            "$BUILD_TOOLS/apksigner" verify --print-certs WeebVerse-Android-arm64-v8a.apk | head -n 6
+          fi
+          if [ -x "$BUILD_TOOLS/aapt2" ]; then
+            echo "=== APK versions ==="
+            for apk in WeebVerse-Android-*.apk; do
+              echo -n "$apk: "
+              "$BUILD_TOOLS/aapt2" dump badging "$apk" | head -n 1
+            done
+          fi
 
       - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4

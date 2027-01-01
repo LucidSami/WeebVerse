@@ -1,7 +1,7 @@
 import '../../javascript/http.dart';
 
 import '../../../../../Models/Video.dart'
-    show canonicalSubtitleKey, canonicalSubtitleLabel, normalizeSubtitleUrl;
+    show canonicalSubtitleKey, normalizeSubtitleUrl;
 
 class Video {
   String url;
@@ -50,7 +50,11 @@ class Video {
           final clean = normalizeSubtitleUrl(t.file);
           final key = canonicalSubtitleKey(clean);
           if (clean != null && key.isNotEmpty && seen.add(key)) {
-            tracks.add(Track(file: clean, label: canonicalSubtitleLabel(t.label)));
+            final rawLabel = t.label?.trim();
+            final realLabel = (rawLabel != null && rawLabel.isNotEmpty && rawLabel.toLowerCase() != 'null')
+                ? rawLabel
+                : 'Subtitle';
+            tracks.add(Track(file: clean, label: realLabel));
           }
         }
       } catch (_) {}

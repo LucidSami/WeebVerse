@@ -1279,9 +1279,14 @@ object RuntimeBridge {
                 (provider.sourcePlugin != null && provider.sourcePlugin in sourcePluginsToUnload)
         }
 
-        val removedCount = APIHolder.apis.count(::matchesUnloadTarget)
-        APIHolder.apis.removeIf(::matchesUnloadTarget)
-        APIHolder.allProviders.removeIf(::matchesUnloadTarget)
+        val removedCount: Int
+        synchronized(APIHolder.apis) {
+            removedCount = APIHolder.apis.count(::matchesUnloadTarget)
+            APIHolder.apis.removeIf(::matchesUnloadTarget)
+        }
+        synchronized(APIHolder.allProviders) {
+            APIHolder.allProviders.removeIf(::matchesUnloadTarget)
+        }
 
         sourcePluginsToUnload.forEach { sp ->
             PluginManager.unloadPlugin(sp)

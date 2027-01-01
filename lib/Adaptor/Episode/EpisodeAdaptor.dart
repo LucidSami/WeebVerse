@@ -988,8 +988,21 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
       if (cleanUrl == null) continue;
       final subKey = canonicalSubtitleKey(cleanUrl);
       if (subKey.isNotEmpty && seen.add(subKey)) {
+        final rawName = (track.originalName ?? track.label)?.trim() ?? '';
+        final realLabel = (rawName.isNotEmpty && rawName.toLowerCase() != 'null')
+            ? rawName
+            : 'Subtitle';
         collected.add(
-          Track(file: cleanUrl, label: canonicalSubtitleLabel(track.label)),
+          Track(
+            file: cleanUrl,
+            label: realLabel,
+            originalName: realLabel,
+            nameSuffix: track.nameSuffix,
+            langTag: track.langTag,
+            headers: track.headers == null
+                ? null
+                : Map<String, String>.from(track.headers!),
+          ),
         );
       }
     }
@@ -1136,7 +1149,23 @@ class _SourceSelectionSheetState extends State<_SourceSelectionSheet> {
             final key = canonicalSubtitleKey(clean);
             if (key.isNotEmpty && seen.add(key)) {
               nextSubs ??= List<Track>.from(curSubs);
-              nextSubs.add(Track(file: clean, label: canonicalSubtitleLabel(t.label)));
+              final rawName = (t.originalName ?? t.label)?.trim() ?? '';
+              final realLabel =
+                  (rawName.isNotEmpty && rawName.toLowerCase() != 'null')
+                      ? rawName
+                      : 'Subtitle';
+              nextSubs.add(
+                Track(
+                  file: clean,
+                  label: realLabel,
+                  originalName: realLabel,
+                  nameSuffix: t.nameSuffix,
+                  langTag: t.langTag,
+                  headers: t.headers == null
+                      ? null
+                      : Map<String, String>.from(t.headers!),
+                ),
+              );
             }
           }
           if (nextSubs != null) {

@@ -7,6 +7,8 @@ import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.google.gson.Gson
 import com.lagradost.cloudstream3.APIHolder
@@ -44,7 +46,13 @@ object PluginManager {
 
     @Volatile
     var lastLoadError: String? = null
-    
+
+    @Volatile
+    var currentlyLoading: String? = null
+
+    private val loadMutex = Mutex()
+    private val prefsLock = Any()
+
     private val httpClient: OkHttpClient by lazy { OkHttpClient() }
 
     var plugins: MutableMap<String, BasePlugin> = ConcurrentHashMap()
@@ -59,35 +67,71 @@ object PluginManager {
     )
 
     fun getPluginsOnline(): Array<PluginData> {
-        return com.lagradost.cloudstream3.utils.DataStore.getPrefs()?.let {
-            it.getString(PLUGINS_KEY, null)?.let { json ->
-                parseJson<Array<PluginData>>(json)
-            }
-        } ?: emptyArray()
+        return try {
+            com.lagradost.cloudstream3.utils.DataStore.getPrefs()?.let {
+                it.getString(PLUGINS_KEY, null)?.let { json ->
+                    parseJson<Array<PluginData>>(json)
+                }
+            } ?: emptyArray()
+        } catch (t: Throwable) {
+            Log.e(PLUGIN_TAG, "Failed to parse PLUGINS_KEY, returning empty list", t)
+            emptyArray()
+        }
     }
 
     private fun setPluginsOnline(plugins: Array<PluginData>) {
-        com.lagradost.cloudstream3.utils.DataStore.setKey(PLUGINS_KEY, plugins)
+        synchronized(prefsLock) {
+            try {
+                com.lagradost.cloudstream3.utils.DataStore.setKey(PLUGINS_KEY, plugins)
+            } catch (t: Throwable) {
+                Log.e(PLUGIN_TAG, "Failed to persist PLUGINS_KEY", t)
+            }
+        }
     }
 
     private fun updatePluginData(data: PluginData) {
-        val plugins = getPluginsOnline().toMutableList()
-        val index = plugins.indexOfFirst {
-            it.filePath == data.filePath ||
-                (data.internalName.isNotBlank() && it.internalName == data.internalName)
+        synchronized(prefsLock) {
+            val plugins = getPluginsOnline().toMutableList()
+            val index = plugins.indexOfFirst {
+                it.filePath == data.filePath ||
+                    (data.internalName.isNotBlank() && it.internalName == data.internalName)
+            }
+            if (index != -1) {
+                plugins[index] = data
+            } else {
+                plugins.add(data)
+            }
+            setPluginsOnline(plugins.toTypedArray())
         }
-        if (index != -1) {
-            plugins[index] = data
-        } else {
-            plugins.add(data)
-        }
-        setPluginsOnline(plugins.toTypedArray())
     }
 
     private fun deletePluginData(data: PluginData) {
-        val plugins = getPluginsOnline().toMutableList()
-        plugins.removeAll { it.internalName == data.internalName }
-        setPluginsOnline(plugins.toTypedArray())
+        synchronized(prefsLock) {
+            val plugins = getPluginsOnline().toMutableList()
+            plugins.removeAll { it.internalName == data.internalName }
+            setPluginsOnline(plugins.toTypedArray())
+        }
+    }
+
+    fun deleteAllOatFiles(context: Context) {
+        try {
+            val appFlutter = File(context.applicationInfo.dataDir, "app_flutter")
+            val dirs = listOf(
+                File(context.filesDir, ONLINE_PLUGINS_FOLDER),
+                File(appFlutter, "cloudstream_plugins"),
+                File(appFlutter, "cloudstream_plugins/movie"),
+            )
+            for (dir in dirs) {
+                if (!dir.exists()) continue
+                dir.walkBottomUp().forEach { entry ->
+                    if (entry.isDirectory && entry.name == "oat") {
+                        runCatching { entry.deleteRecursively() }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(PLUGIN_TAG, "Failed cleaning stale oat directories: ${t.message}")
+        }
     }
 
     fun getPluginSanitizedFileName(url: String): String {
@@ -152,38 +196,46 @@ object PluginManager {
         }
     }
 
-    suspend fun loadPlugin(context: Context, file: File): Boolean {
+    suspend fun loadPlugin(context: Context, file: File): Boolean = loadMutex.withLock {
         lastLoadError = null
         if (!file.exists()) {
             lastLoadError = "Plugin file does not exist: ${file.absolutePath}"
             Log.w(PLUGIN_TAG, "Plugin file ${file.absolutePath} does not exist.")
-            return false
+            return@withLock false
         }
         val filePath = file.absolutePath
-
-        if (plugins.containsKey(filePath)) {
-            runCatching { unloadPlugin(filePath) }
-        }
-
-        val pluginData = getPluginsOnline().firstOrNull { it.filePath == filePath }
-        if (pluginData?.isDisabled == true) {
-            lastLoadError = "Plugin ${file.name} is disabled."
-            Log.w(PLUGIN_TAG, "Plugin ${file.absolutePath} is disabled.")
-            return false
-        }
+        currentlyLoading = filePath
 
         try {
+            if (plugins.containsKey(filePath)) {
+                runCatching { unloadPlugin(filePath) }
+            }
+
+            val pluginData = getPluginsOnline().firstOrNull { it.filePath == filePath }
+            if (pluginData?.isDisabled == true) {
+                lastLoadError = "Plugin ${file.name} is disabled."
+                Log.w(PLUGIN_TAG, "Plugin ${file.absolutePath} is disabled.")
+                return@withLock false
+            }
+
             Log.i(PLUGIN_TAG, "Loading plugin from ${file.absolutePath}")
             file.setReadable(true, false)
             file.setWritable(false, false)
-            file.setReadOnly() // Required for Android 14+ to prevent SecurityException
+            if (!file.setReadOnly()) {
+                Log.w(PLUGIN_TAG, "setReadOnly returned false for ${file.absolutePath}")
+            }
 
             val manifestText = java.util.zip.ZipFile(file).use { zip ->
+                if (zip.getEntry("classes.dex") == null) {
+                    lastLoadError = "Plugin ${file.name} does not contain classes.dex"
+                    Log.e(PLUGIN_TAG, lastLoadError!!)
+                    return@withLock false
+                }
                 val entry = zip.getEntry("manifest.json") ?: zip.getEntry("plugins.manifest")
                 if (entry == null) {
                     lastLoadError = "Plugin ${file.name} does not contain manifest.json or plugins.manifest"
                     Log.e(PLUGIN_TAG, "Plugin ${file.name} does not contain manifest.json or plugins.manifest")
-                    return false
+                    return@withLock false
                 }
                 zip.getInputStream(entry).bufferedReader().use { it.readText() }
             }
@@ -215,7 +267,7 @@ object PluginManager {
             if (resolvedClassName.isNullOrBlank()) {
                 lastLoadError = "Plugin ${file.name} manifest has empty pluginClassName"
                 Log.e(PLUGIN_TAG, "Plugin ${file.name} manifest has empty pluginClassName")
-                return false
+                return@withLock false
             }
 
             Log.i(PLUGIN_TAG, "Parsed manifest: $resolvedName v${manifest.version} ($resolvedClassName)")
@@ -230,18 +282,20 @@ object PluginManager {
             pluginInstance.filename = filePath
 
             if (pluginInstance is Plugin) {
-                try {
-                    val assetManager = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance()
-                    val addAssetPath = android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
-                    addAssetPath.invoke(assetManager, filePath)
-                    val res = android.content.res.Resources(
-                        assetManager,
-                        context.resources.displayMetrics,
-                        context.resources.configuration
-                    )
-                    pluginInstance.resources = res
-                } catch (e: Exception) {
-                    Log.e(PLUGIN_TAG, "Failed to load resources for plugin $filePath", e)
+                if (manifest.requiresResources) {
+                    try {
+                        val assetManager = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance()
+                        val addAssetPath = android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
+                        addAssetPath.invoke(assetManager, filePath)
+                        val res = android.content.res.Resources(
+                            assetManager,
+                            context.resources.displayMetrics,
+                            context.resources.configuration
+                        )
+                        pluginInstance.resources = res
+                    } catch (e: Throwable) {
+                        Log.e(PLUGIN_TAG, "Failed to load resources for plugin $filePath", e)
+                    }
                 }
 
                 val act = com.weebverse.runtimehost.RuntimeBridge.resolveActivity(context)
@@ -253,7 +307,9 @@ object PluginManager {
                     ?: com.weebverse.runtimehost.RuntimeBridge.resolveAppCompatActivity(context)
                     ?: act
                     ?: context
-                withContext(Dispatchers.Main) {
+                // Execute plugin.load() on Dispatchers.IO like real CloudStream to avoid Main-thread deadlocks
+                // (e.g. WebViewResolver.getWebViewUserAgent()) and keep plugin exceptions off the Main looper.
+                withContext(Dispatchers.IO) {
                     try {
                         pluginInstance.load(baseLoadContext)
                     } catch (cce: ClassCastException) {
@@ -269,7 +325,7 @@ object PluginManager {
                     }
                 }
             } else {
-                withContext(Dispatchers.Main) {
+                withContext(Dispatchers.IO) {
                     pluginInstance.load() // For BasePlugin
                 }
             }
@@ -288,25 +344,31 @@ object PluginManager {
                 )
             )
 
-            return true
+            return@withLock true
 
         } catch (e: Throwable) {
             lastLoadError = "${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}"
             Log.e(PLUGIN_TAG, "Error loading plugin ${file.absolutePath}: ${e.message}", e)
             runCatching { unloadPlugin(filePath) }
-            return false
+            return@withLock false
+        } finally {
+            currentlyLoading = null
         }
     }
 
     fun unloadPlugin(filePath: String) {
-        val plugin = plugins[filePath]
+        val plugin = plugins.remove(filePath)
         if (plugin != null) {
-            plugin.beforeUnload()
-            APIHolder.allProviders.removeIf { it.sourcePlugin == filePath }
-            APIHolder.apis.removeIf { it.sourcePlugin == filePath }
-            // Remove extractor apis
-            com.lagradost.cloudstream3.utils.extractorApis.removeIf { it.sourcePlugin == filePath }
-            plugins.remove(filePath)
+            runCatching { plugin.beforeUnload() }
+            synchronized(APIHolder.allProviders) {
+                APIHolder.allProviders.removeIf { it.sourcePlugin == filePath }
+            }
+            synchronized(APIHolder.apis) {
+                APIHolder.apis.removeIf { it.sourcePlugin == filePath }
+            }
+            synchronized(com.lagradost.cloudstream3.utils.extractorApis) {
+                com.lagradost.cloudstream3.utils.extractorApis.removeIf { it.sourcePlugin == filePath }
+            }
             Log.i(PLUGIN_TAG, "Unloaded plugin from $filePath")
         }
     }

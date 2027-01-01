@@ -258,6 +258,13 @@ class MediaPlayerState extends State<MediaPlayer>
         ? Duration.zero
         : Duration(seconds: currentProgress ?? 0);
 
+    final initialSubOffsetMs =
+        loadCustomData<int>('${widget.media.id}-subtitle-offset-ms') ??
+        loadCustomData<int>('default_subtitle_offset_ms') ??
+        0;
+    videoPlayerController.subtitleOffsetMs.value =
+        initialSubOffsetMs.clamp(-30000, 30000);
+
     (() async {
       try {
         await videoPlayerController.open(
@@ -298,6 +305,8 @@ class MediaPlayerState extends State<MediaPlayer>
         settings,
         onPlaybackError: _onMpvPlaybackError,
       );
+      fallback.subtitleOffsetMs.value =
+          videoPlayerController.subtitleOffsetMs.value.clamp(-30000, 30000);
       fallback.listenToPlayerStream();
       setState(() {
         videoPlayerController = fallback;

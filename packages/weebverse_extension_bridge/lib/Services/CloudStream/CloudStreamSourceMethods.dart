@@ -230,7 +230,15 @@ class CloudStreamSourceMethods<T extends Source>
       for (final s in sharedSubtitles) {
         final key = canonicalSubtitleKey(s.file);
         if (key.isNotEmpty && seen.add(key)) {
-          merged.add(Track(file: s.file, label: s.label));
+          merged.add(
+            Track(
+              file: s.file,
+              label: s.label,
+              originalName: s.originalName ?? s.label,
+              langTag: s.langTag,
+              headers: s.headers == null ? null : Map<String, String>.from(s.headers!),
+            ),
+          );
         }
       }
       return merged;
@@ -263,7 +271,17 @@ class CloudStreamSourceMethods<T extends Source>
           final key = deltaKeys[i];
           if (existingKeys.add(key)) {
             nextSubs ??= List<Track>.from(existing);
-            nextSubs.add(Track(file: newSubs[i].file, label: newSubs[i].label));
+            nextSubs.add(
+              Track(
+                file: newSubs[i].file,
+                label: newSubs[i].label,
+                originalName: newSubs[i].originalName ?? newSubs[i].label,
+                langTag: newSubs[i].langTag,
+                headers: newSubs[i].headers == null
+                    ? null
+                    : Map<String, String>.from(newSubs[i].headers!),
+              ),
+            );
           }
         }
         if (nextSubs != null) {
@@ -309,9 +327,16 @@ class CloudStreamSourceMethods<T extends Source>
             final cleanUrl = normalizeSubtitleUrl(track.file);
             final key = canonicalSubtitleKey(cleanUrl);
             if (cleanUrl != null && key.isNotEmpty && sharedSubKeys.add(key)) {
+              final rawName = (track.originalName ?? track.label)?.trim() ?? '';
+              final realLabel = (rawName.isNotEmpty && rawName.toLowerCase() != 'null')
+                  ? rawName
+                  : 'Subtitle';
               final normalized = Track(
                 file: cleanUrl,
-                label: canonicalSubtitleLabel(track.label),
+                label: realLabel,
+                originalName: realLabel,
+                langTag: track.langTag,
+                headers: track.headers,
               );
               sharedSubtitles.add(normalized);
               if (emittedVideos.isNotEmpty && !controller.isClosed) {

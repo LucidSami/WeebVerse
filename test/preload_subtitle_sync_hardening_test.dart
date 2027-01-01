@@ -58,17 +58,50 @@ void main() {
       expect(canonicalSubtitleLabel('pob'), 'Portuguese (BR)');
     });
 
-    test('deduplicateTracks collapses normalized duplicates and keeps richer label', () {
+    test('deduplicateTracks collapses normalized duplicates, keeps richer real label and metadata', () {
       final deduped = deduplicateTracks([
-        Track(file: 'http://cdn.example.com/en.vtt?b=2&a=1', label: 'en'),
-        Track(file: 'https://cdn.example.com/en.vtt/?a=1&b=2&utm_medium=web', label: 'English (SDH)'),
+        Track(
+          file: 'http://cdn.example.com/en.vtt?b=2&a=1',
+          label: 'en',
+          langTag: 'en',
+        ),
+        Track(
+          file: 'https://cdn.example.com/en.vtt/?a=1&b=2&utm_medium=web',
+          label: 'English (SDH)',
+          originalName: 'English (SDH)',
+          headers: const {'Referer': 'https://subs.example/'},
+        ),
         Track(file: 'https://cdn.example.com/thumb.png', label: 'Thumbnails'),
         Track(file: 'null', label: 'Broken'),
         Track(file: 'https://cdn.example.com/jp.srt', label: 'jpn'),
       ]);
       expect(deduped, hasLength(2));
       expect(deduped[0].label, 'English (SDH)');
-      expect(deduped[1].label, 'Japanese');
+      expect(deduped[0].originalName, 'English (SDH)');
+      expect(deduped[0].langTag, 'en');
+      expect(deduped[0].headers, {'Referer': 'https://subs.example/'});
+      expect(deduped[1].label, 'jpn');
+      expect(deduped[1].originalName, 'jpn');
+    });
+
+    test('Track.fromJson preserves originalName, nameSuffix, langTag, and headers', () {
+      final track = Track.fromJson({
+        'url': 'https://cdn.example.com/sub.vtt',
+        'label': 'en',
+        'originalName': 'English - OpenSubs [HI]',
+        'nameSuffix': '(2)',
+        'langTag': 'en',
+        'headers': {'Referer': 'https://ref.example/', 'Empty': '  '},
+      });
+      expect(track.file, 'https://cdn.example.com/sub.vtt');
+      expect(track.label, 'English - OpenSubs [HI]');
+      expect(track.originalName, 'English - OpenSubs [HI]');
+      expect(track.nameSuffix, '(2)');
+      expect(track.langTag, 'en');
+      expect(track.headers, {'Referer': 'https://ref.example/'});
+      final roundTrip = Track.fromJson(track.toJson());
+      expect(roundTrip.originalName, 'English - OpenSubs [HI]');
+      expect(roundTrip.headers, {'Referer': 'https://ref.example/'});
     });
 
     test('isEnglishSubtitleMeta uses word boundaries and strips query params', () {
@@ -87,6 +120,19 @@ void main() {
         BaseVideoPlayer.isEnglishSubtitleMeta(uri: 'https://cdn.test/ep1.eng.ass'),
         isTrue,
       );
+    });
+
+    test('setSubtitleOffsetMs clamps to [-30000, 30000] and formats cleanly', () async {
+      final player = _StubExoPlayer();
+      await player.setSubtitleOffsetMs(50000);
+      expect(player.subtitleOffsetMs.value, 30000);
+      await player.setSubtitleOffsetMs(-99999);
+      expect(player.subtitleOffsetMs.value, -30000);
+      await player.setSubtitleOffsetMs(-250);
+      expect(player.subtitleOffsetMs.value, -250);
+      expect(BaseVideoPlayer.formatSubtitleOffset(0), '0.00s');
+      expect(BaseVideoPlayer.formatSubtitleOffset(1250), '+1.25s');
+      expect(BaseVideoPlayer.formatSubtitleOffset(-250), '-0.25s');
     });
   });
 

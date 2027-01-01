@@ -18,6 +18,7 @@ import '../../Preferences/PrefManager.dart';
 import '../../Theme/CustomColorPicker.dart';
 import '../../Theme/LanguageSwitcher.dart';
 import '../../Widgets/AlertDialogBuilder.dart';
+import '../Anime/Player/Platform/BaseVideoPlayer.dart';
 import '../Anime/Player/Player.dart';
 import '../Anime/Player/SubtitleTextFormatter.dart';
 import 'BaseSettingsScreen.dart';
@@ -419,6 +420,86 @@ List<Widget> playerSettings(
                   onSwitchChange: (value) {
                     playerSettings.showSubtitle = value;
                     savePlayerSettings(playerSettings);
+                  },
+                ),
+                Setting(
+                  type: SettingType.normal,
+                  name: 'Subtitle Sync (Delay)',
+                  description:
+                      'Default timing offset: ${BaseVideoPlayer.formatSubtitleOffset(loadCustomData<int>('default_subtitle_offset_ms') ?? 0)}',
+                  icon: Icons.av_timer_rounded,
+                  onClick: () {
+                    var offsetMs =
+                        (loadCustomData<int>('default_subtitle_offset_ms') ?? 0)
+                            .clamp(-30000, 30000);
+                    AlertDialogBuilder(context)
+                      ..setTitle('Subtitle Sync (Delay)')
+                      ..setCustomView(
+                        StatefulBuilder(
+                          builder: (dialogCtx, setDialogState) {
+                            void adjust(int deltaMs) {
+                              setDialogState(() {
+                                offsetMs =
+                                    (offsetMs + deltaMs).clamp(-30000, 30000);
+                              });
+                            }
+
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text(
+                                  'Negative shows subtitles earlier; positive delays subtitles.',
+                                  style: TextStyle(fontSize: 13),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  BaseVideoPlayer.formatSubtitleOffset(offsetMs),
+                                  style: TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                    color: Theme.of(dialogCtx).colorScheme.primary,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    OutlinedButton(
+                                      onPressed: () => adjust(-1000),
+                                      child: const Text('-1.0s'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: () => adjust(-250),
+                                      child: const Text('-0.25s'),
+                                    ),
+                                    TextButton(
+                                      onPressed: () =>
+                                          setDialogState(() => offsetMs = 0),
+                                      child: const Text('Reset'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: () => adjust(250),
+                                      child: const Text('+0.25s'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: () => adjust(1000),
+                                      child: const Text('+1.0s'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      )
+                      ..setPositiveButton(getString.ok, () {
+                        saveCustomData('default_subtitle_offset_ms', offsetMs);
+                        setState(() {});
+                      })
+                      ..setNegativeButton(getString.cancel, () {})
+                      ..show();
                   },
                 ),
                 Setting(

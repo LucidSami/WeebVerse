@@ -41,19 +41,21 @@ class VideoCacheManager {
   }
 
   /// Deletes a single MPV session directory safely without affecting other players.
-  /// Retries once briefly on Windows where libmpv may still be releasing file handles.
+  /// Retries past media_kit's 5s Windows `mpv_terminate_destroy` delay when needed.
   Future<void> clearSessionCache(String? sessionDirPath) async {
     if (sessionDirPath == null || sessionDirPath.isEmpty) return;
     final dir = Directory(sessionDirPath);
-    for (var attempt = 0; attempt < 2; attempt++) {
+    final maxAttempts = Platform.isWindows ? 6 : 2;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (await dir.exists()) {
           await dir.delete(recursive: true);
         }
         return;
       } catch (e) {
-        if (Platform.isWindows && attempt == 0) {
-          await Future.delayed(const Duration(milliseconds: 250));
+        if (attempt + 1 < maxAttempts) {
+          final delayMs = Platform.isWindows ? (500 + attempt * 500) : 250;
+          await Future.delayed(Duration(milliseconds: delayMs));
           continue;
         }
         debugPrint('Error clearing MPV session cache ($sessionDirPath): $e');

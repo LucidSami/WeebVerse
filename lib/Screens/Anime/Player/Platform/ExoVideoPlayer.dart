@@ -294,6 +294,7 @@ class ExoVideoPlayer extends BaseVideoPlayer {
             label: firstCandidate.label,
             videoUrl: video.url,
             videoHeaders: video.headers,
+            trackHeaders: firstCandidate.headers,
             sessionId: _subSessionId!,
             timeout: const Duration(milliseconds: 2200),
           )
@@ -373,6 +374,7 @@ class ExoVideoPlayer extends BaseVideoPlayer {
       'resizeMode': _boxFitToMode(resizeMode.value),
       'subtitles': sidecarSubs,
       'audios': externalAudios,
+      'subtitleOffsetMs': subtitleOffsetMs.value,
     });
     if (!showSub) {
       subtitleSelectionInProgress = false;
@@ -414,6 +416,7 @@ class ExoVideoPlayer extends BaseVideoPlayer {
           label: candidate.label,
           videoUrl: video.url,
           videoHeaders: video.headers,
+          trackHeaders: candidate.headers,
           sessionId: sessionId,
           timeout: const Duration(seconds: 7),
         );
@@ -541,6 +544,14 @@ class ExoVideoPlayer extends BaseVideoPlayer {
   }
 
   @override
+  Future<void> setSubtitleOffsetMs(int offsetMs) async {
+    final clamped = offsetMs.clamp(-30000, 30000);
+    subtitleOffsetMs.value = clamped;
+    final ch = await _ensureChannel();
+    await ch?.invokeMethod('setSubtitleOffset', {'offsetMs': clamped});
+  }
+
+  @override
   Future<void> setSubtitle(String subtitleUri, String language, bool isUri) async {
     final switchGen = ++_subSwitchGeneration;
     _manualSubSelected = true;
@@ -562,6 +573,11 @@ class ExoVideoPlayer extends BaseVideoPlayer {
 
     final sessionId =
         _subSessionId ??= '${DateTime.now().microsecondsSinceEpoch}_$_openGeneration';
+    final trackHeaders = _lastVideo?.subtitles
+        ?.firstWhereOrNull(
+          (t) => v.canonicalSubtitleKey(t.file) == v.canonicalSubtitleKey(cleanUri),
+        )
+        ?.headers;
     final loadingToastTimer = Timer(const Duration(milliseconds: 450), () {
       if (!_disposed && switchGen == _subSwitchGeneration) {
         snackString('Loading subtitle...');
@@ -574,6 +590,7 @@ class ExoVideoPlayer extends BaseVideoPlayer {
         label: language,
         videoUrl: _lastVideo?.url,
         videoHeaders: _lastVideo?.headers,
+        trackHeaders: trackHeaders,
         sessionId: sessionId,
       );
     } finally {
@@ -596,11 +613,9 @@ class ExoVideoPlayer extends BaseVideoPlayer {
       return;
     }
 
-    // Fallback for content:// URIs or HTTP/HTTPS CDNs that require Android's native OkHttp TLS stack.
-    final lowerClean = cleanUri.toLowerCase();
-    if (lowerClean.startsWith('content://') ||
-        lowerClean.startsWith('http://') ||
-        lowerClean.startsWith('https://')) {
+    // Only content:// URIs go straight to Android's DefaultDataSource; invalid/unreadable
+    // HTTP(S) subtitle payloads must never be fed raw to ExoPlayer (prevents blank/crashed playback).
+    if (cleanUri.toLowerCase().startsWith('content://')) {
       currentSubtitleUri.value = cleanUri;
       currentSubtitleLanguage.value = language;
       final ch = await _ensureChannel();

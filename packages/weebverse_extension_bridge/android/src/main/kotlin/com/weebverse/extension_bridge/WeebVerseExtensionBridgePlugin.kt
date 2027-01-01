@@ -242,10 +242,131 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         }
     }
 
+    private val safetyPrefsName = "weebverse_cs_safety"
+    private val quarantinedKey = "quarantined_plugins"
+    private val lastAppUpdateKey = "last_app_update_time"
+    @Volatile
+    private var crashLoopChecked = false
+
+    private fun loadingMarkerFile(ctx: Context): File = File(ctx.filesDir, "cs_loading_plugin.txt")
+
+    private fun quarantinePluginPath(ctx: Context, pluginPath: String) {
+        if (pluginPath.isBlank()) return
+        try {
+            val prefs = ctx.getSharedPreferences(safetyPrefsName, Context.MODE_PRIVATE)
+            val updated = (prefs.getStringSet(quarantinedKey, emptySet()) ?: emptySet()).toMutableSet()
+            updated.add(pluginPath)
+            prefs.edit().putStringSet(quarantinedKey, updated).commit()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed persisting quarantined plugin $pluginPath: ${t.message}")
+        }
+        try {
+            val f = File(pluginPath)
+            if (f.exists()) {
+                f.setWritable(true)
+                val disabled = File("$pluginPath.disabled")
+                if (disabled.exists()) {
+                    disabled.setWritable(true)
+                    disabled.delete()
+                }
+                if (!f.renameTo(disabled)) {
+                    f.delete()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed disabling quarantined plugin $pluginPath: ${t.message}")
+        }
+    }
+
+    private fun isPluginQuarantined(ctx: Context, pluginPath: String): Boolean {
+        return try {
+            val prefs = ctx.getSharedPreferences(safetyPrefsName, Context.MODE_PRIVATE)
+            (prefs.getStringSet(quarantinedKey, emptySet()) ?: emptySet()).contains(pluginPath)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun clearPluginQuarantine(ctx: Context, pluginPath: String) {
+        try {
+            val prefs = ctx.getSharedPreferences(safetyPrefsName, Context.MODE_PRIVATE)
+            val existing = prefs.getStringSet(quarantinedKey, emptySet()) ?: emptySet()
+            if (existing.contains(pluginPath)) {
+                val updated = existing.toMutableSet().apply { remove(pluginPath) }
+                prefs.edit().putStringSet(quarantinedKey, updated).commit()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun purgeStaleOatDirs(ctx: Context) {
+        try {
+            val appFlutter = File(ctx.applicationInfo.dataDir, "app_flutter")
+            val roots = listOf(
+                File(ctx.filesDir, "Plugins"),
+                File(appFlutter, "cloudstream_plugins"),
+                File(appFlutter, "cloudstream_plugins/movie"),
+            )
+            for (root in roots) {
+                if (!root.exists()) continue
+                root.walkBottomUp().forEach { entry ->
+                    if (entry.isDirectory && entry.name == "oat") {
+                        runCatching { entry.deleteRecursively() }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed purging stale oat caches: ${t.message}")
+        }
+    }
+
+    @Synchronized
+    private fun reconcilePluginSafetyOnStartup(ctx: Context) {
+        if (crashLoopChecked) return
+        crashLoopChecked = true
+
+        // If the previous process died while loading a plugin (SIGSEGV / OOM / ANR / main crash),
+        // quarantine it immediately so the app always opens cleanly.
+        val marker = loadingMarkerFile(ctx)
+        if (marker.exists()) {
+            val crashedPath = try { marker.readText().trim() } catch (_: Throwable) { "" }
+            runCatching { marker.delete() }
+            if (crashedPath.isNotEmpty()) {
+                Log.e(TAG, "Detected crash during previous plugin load; quarantining: $crashedPath")
+                quarantinePluginPath(ctx, crashedPath)
+            }
+        }
+
+        // Purge stale ART oat/vdex caches after app updates (prevents SIGSEGV).
+        try {
+            val updateTime = ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
+            val prefs = ctx.getSharedPreferences(safetyPrefsName, Context.MODE_PRIVATE)
+            val prevUpdateTime = prefs.getLong(lastAppUpdateKey, -1L)
+            if (prevUpdateTime != updateTime) {
+                purgeStaleOatDirs(ctx)
+                prefs.edit().putLong(lastAppUpdateKey, updateTime).commit()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun writeLoadingMarkerSync(ctx: Context, pluginPath: String) {
+        try {
+            val marker = loadingMarkerFile(ctx)
+            marker.parentFile?.mkdirs()
+            FileOutputStream(marker).use { fos ->
+                fos.write(pluginPath.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed writing plugin loading marker: ${t.message}")
+        }
+    }
+
     @Synchronized
     private fun ensureBridgeLoaded(): Boolean {
         if (runtimeBridge != null && loadedApkLength != 15538693L) return true
         val ctx = effectiveContext() ?: return false
+        reconcilePluginSafetyOnStartup(ctx)
 
         // Purge any obsolete cached APKs (specifically the 15538693-byte broken one)
         try {
@@ -270,65 +391,78 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
         for (assetPath in assetCandidates) {
             try {
                 val targetApk = File(ctx.filesDir, "weebverse_runtime_host.apk")
-                val tmp = File(ctx.filesDir, "weebverse_runtime_host.apk.tmp")
-                if (tmp.exists()) {
-                    tmp.setWritable(true)
-                    tmp.delete()
-                }
-                ctx.assets.open(assetPath).use { input ->
-                    FileOutputStream(tmp).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-                if (tmp.exists() && tmp.length() > 5 * 1024 * 1024) {
-                    val appUpdateTime = try {
-                        ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
-                    } catch (_: Exception) { 0L }
-                    val shouldUpdate = !targetApk.exists() || 
-                                       targetApk.length() != tmp.length() || 
-                                       targetApk.lastModified() < appUpdateTime ||
-                                       !targetApk.canRead()
+                val appUpdateTime = try {
+                    ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
+                } catch (_: Exception) { 0L }
+                val assetLength = try {
+                    ctx.assets.openFd(assetPath).use { it.length }
+                } catch (_: Throwable) { -1L }
 
-                    if (shouldUpdate) {
-                        if (targetApk.exists()) {
-                            targetApk.setWritable(true)
-                            targetApk.delete()
+                val alreadyUpToDate = targetApk.exists() &&
+                    targetApk.length() > 5 * 1024 * 1024 &&
+                    targetApk.length() != 15538693L &&
+                    targetApk.canRead() &&
+                    targetApk.lastModified() >= appUpdateTime &&
+                    (assetLength <= 0L || targetApk.length() == assetLength)
+
+                if (!alreadyUpToDate) {
+                    val tmp = File(ctx.filesDir, "weebverse_runtime_host.apk.tmp")
+                    if (tmp.exists()) {
+                        tmp.setWritable(true)
+                        tmp.delete()
+                    }
+                    ctx.assets.open(assetPath).use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            input.copyTo(output)
                         }
-                        val renamed = tmp.renameTo(targetApk)
-                        if (!renamed) {
-                            tmp.inputStream().use { input ->
-                                FileOutputStream(targetApk).use { output ->
-                                    input.copyTo(output)
+                    }
+                    if (tmp.exists() && tmp.length() > 5 * 1024 * 1024) {
+                        val shouldUpdate = !targetApk.exists() ||
+                                           targetApk.length() != tmp.length() ||
+                                           targetApk.lastModified() < appUpdateTime ||
+                                           !targetApk.canRead()
+
+                        if (shouldUpdate) {
+                            if (targetApk.exists()) {
+                                targetApk.setWritable(true)
+                                targetApk.delete()
+                            }
+                            val renamed = tmp.renameTo(targetApk)
+                            if (!renamed) {
+                                tmp.inputStream().use { input ->
+                                    FileOutputStream(targetApk).use { output ->
+                                        input.copyTo(output)
+                                    }
+                                }
+                                tmp.setWritable(true)
+                                tmp.delete()
+                            }
+                            targetApk.setReadOnly()
+
+                            // Delete any old cached APKs and dex caches so fresh classes are loaded
+                            ctx.filesDir.listFiles()?.forEach { file ->
+                                if (file.name != "weebverse_runtime_host.apk" &&
+                                    file.name.startsWith("weebverse_runtime_") &&
+                                    file.name.endsWith(".apk")) {
+                                    file.setWritable(true)
+                                    file.delete()
                                 }
                             }
+                            ctx.cacheDir.listFiles()?.forEach { file ->
+                                if (file.isDirectory && (file.name.startsWith("weebverse_dex_") || file.name.startsWith("weebverse_libs_"))) {
+                                    file.deleteRecursively()
+                                }
+                            }
+                            try {
+                                val codeCache = File(ctx.codeCacheDir, "runtime_opt")
+                                if (codeCache.exists()) codeCache.deleteRecursively()
+                            } catch (_: Exception) {}
+
+                            Log.i(TAG, "Updated runtime host from asset $assetPath to ${targetApk.absolutePath}")
+                        } else {
                             tmp.setWritable(true)
                             tmp.delete()
                         }
-                        targetApk.setReadOnly()
-
-                        // Delete any old cached APKs and dex caches so fresh classes are loaded
-                        ctx.filesDir.listFiles()?.forEach { file ->
-                            if (file.name != "weebverse_runtime_host.apk" &&
-                                file.name.startsWith("weebverse_runtime_") &&
-                                file.name.endsWith(".apk")) {
-                                file.setWritable(true)
-                                file.delete()
-                            }
-                        }
-                        ctx.cacheDir.listFiles()?.forEach { file ->
-                            if (file.isDirectory && (file.name.startsWith("weebverse_dex_") || file.name.startsWith("weebverse_libs_"))) {
-                                file.deleteRecursively()
-                            }
-                        }
-                        try {
-                            val codeCache = File(ctx.codeCacheDir, "runtime_opt")
-                            if (codeCache.exists()) codeCache.deleteRecursively()
-                        } catch (_: Exception) {}
-
-                        Log.i(TAG, "Updated runtime host from asset $assetPath to ${targetApk.absolutePath}")
-                    } else {
-                        tmp.setWritable(true)
-                        tmp.delete()
                     }
                 }
                 if (targetApk.exists() && targetApk.length() > 5 * 1024 * 1024 && targetApk.length() != 15538693L) {
@@ -909,36 +1043,35 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
 
     @Suppress("UNCHECKED_CAST")
     private fun handleCloudStream(call: MethodCall, result: MethodResult) {
-        if (!ensureLoaded(result)) return
-        val ctx = effectiveContext() ?: return result.error("NO_CTX", "No context", null)
-
-        when (call.method) {
-            "initialize" -> {
-                try {
-                    call("initialize", ctx)
-                    result.success(null)
-                } catch (e: Throwable) {
-                    sendError(result, "csInitialize", e)
-                }
-                return
-            }
-            "initClient" -> {
-                result.success(true)
-                return
-            }
-            "getRegisteredProviders", "getInstalledExtensions" -> {
-                try {
-                    result.success(call("csGetRegisteredProviders"))
-                } catch (e: Throwable) {
-                    sendError(result, "csGetRegisteredProviders", e)
-                }
-                return
-            }
+        if (call.method == "initClient") {
+            result.success(true)
+            return
         }
 
         scope.launch {
             try {
+                if (!ensureBridgeLoaded()) {
+                    withContext(Dispatchers.Main) {
+                        result.error("BRIDGE_NOT_LOADED", "WeebVerse runtime host failed to load", null)
+                    }
+                    return@launch
+                }
+                val ctx = effectiveContext() ?: run {
+                    withContext(Dispatchers.Main) {
+                        result.error("NO_CTX", "No context", null)
+                    }
+                    return@launch
+                }
+                reconcilePluginSafetyOnStartup(ctx)
+
                 val res: Any? = when (call.method) {
+                    "initialize" -> {
+                        call("initialize", ctx)
+                        null
+                    }
+                    "getRegisteredProviders", "getInstalledExtensions" -> {
+                        call("csGetRegisteredProviders")
+                    }
                     "getPopular" -> {
                         val args = call.arguments as? Map<*, *>
                         val apiName = (call.argument<String>("apiName")
@@ -980,7 +1113,26 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                             ?: return@launch withContext(Dispatchers.Main) {
                                 result.error("INVALID_ARG", "path required", null)
                             }
-                        val loaded = (call("csLoadPlugin", ctx, path) as? Boolean) ?: false
+                        val fromInstall = call.argument<Boolean>("fromInstall")
+                            ?: ((call.arguments as? Map<*, *>)?.get("fromInstall") as? Boolean)
+                            ?: false
+                        if (fromInstall) {
+                            clearPluginQuarantine(ctx, path)
+                        } else if (isPluginQuarantined(ctx, path)) {
+                            return@launch withContext(Dispatchers.Main) {
+                                result.error(
+                                    "PLUGIN_QUARANTINED",
+                                    "Plugin was disabled automatically after crashing the app previously.",
+                                    null,
+                                )
+                            }
+                        }
+                        writeLoadingMarkerSync(ctx, path)
+                        val loaded = try {
+                            (call("csLoadPlugin", ctx, path) as? Boolean) ?: false
+                        } finally {
+                            runCatching { loadingMarkerFile(ctx).delete() }
+                        }
                         if (!loaded) {
                             val err = try {
                                 call("csGetLastLoadError") as? String
@@ -1060,6 +1212,22 @@ class WeebVerseExtensionBridgePlugin : FlutterPlugin, ActivityAware {
                             }
                         }
                         call("csUnloadPlugin", internalName ?: "", path)
+                        if (!path.isNullOrBlank()) {
+                            clearPluginQuarantine(ctx, path)
+                            try {
+                                val f = File(path)
+                                if (f.exists()) {
+                                    f.setWritable(true)
+                                    f.delete()
+                                }
+                                val disabled = File("$path.disabled")
+                                if (disabled.exists()) {
+                                    disabled.setWritable(true)
+                                    disabled.delete()
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                        true
                     }
                     "getExtensionSettings" -> {
                         val pluginName = call.argument<String>("pluginName")

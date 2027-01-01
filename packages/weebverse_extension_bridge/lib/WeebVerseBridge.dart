@@ -162,6 +162,21 @@ class WeebVerseRuntimeBridge {
         await File(savedPath).exists();
 
     if (Platform.isAndroid && !hasCustomLocalApk) {
+      // Avoid allocating 24.8 MB on the Dart heap on every cold start when the
+      // native Android plugin already extracted and loaded the bundled runtime APK.
+      if (await isLoaded()) {
+        setVal('runtime_host_path', defaultBridgePath);
+        Logger.log("WeebVerse Bridge already loaded natively on Android.");
+        return;
+      }
+      if (await bridgeFile.exists() &&
+          await bridgeFile.length() > 5 * 1024 * 1024 &&
+          await bridgeFile.length() != 15538693) {
+        if (await loadWeebVerseRuntimeHost(defaultBridgePath)) {
+          Logger.log("WeebVerse Bridge auto-loaded existing APK from: $defaultBridgePath");
+          return;
+        }
+      }
       try {
         final byteData =
             await rootBundle.load('assets/runtime/weebverse_runtime_host.apk');

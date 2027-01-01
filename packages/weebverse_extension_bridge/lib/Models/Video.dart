@@ -235,23 +235,62 @@ class TimeStamp {
 class Track {
   String? file;
   String? label;
+  String? originalName;
+  String? nameSuffix;
+  String? langTag;
+  Map<String, String>? headers;
 
-  Track({this.file, this.label});
+  Track({
+    this.file,
+    this.label,
+    this.originalName,
+    this.nameSuffix,
+    this.langTag,
+    this.headers,
+  });
 
   Track.fromJson(Map<String, dynamic> json) {
     final rawFile = (json['file'] ?? json['url'])?.toString().trim();
-    final rawLabel = (json['label'] ?? json['lang'] ?? json['language'])
+    final rawLabel = (json['originalName'] ?? json['label'] ?? json['lang'] ?? json['language'])
         ?.toString()
         .trim();
+    final rawLangTag = json['langTag']?.toString().trim();
+    final rawSuffix = json['nameSuffix']?.toString().trim();
     file = (rawFile != null && rawFile.isNotEmpty && rawFile.toLowerCase() != 'null')
         ? rawFile
         : null;
     label = (rawLabel != null && rawLabel.isNotEmpty && rawLabel.toLowerCase() != 'null')
         ? rawLabel
         : null;
+    originalName = label;
+    nameSuffix = (rawSuffix != null && rawSuffix.isNotEmpty) ? rawSuffix : null;
+    langTag = (rawLangTag != null && rawLangTag.isNotEmpty && rawLangTag.toLowerCase() != 'null')
+        ? rawLangTag
+        : null;
+    final rawHeaders = json['headers'];
+    if (rawHeaders is Map) {
+      final parsedHeaders = <String, String>{};
+      rawHeaders.forEach((k, v) {
+        final key = k?.toString().trim() ?? '';
+        final val = v?.toString().trim() ?? '';
+        if (key.isNotEmpty && val.isNotEmpty) {
+          parsedHeaders[key] = val;
+        }
+      });
+      if (parsedHeaders.isNotEmpty) {
+        headers = parsedHeaders;
+      }
+    }
   }
 
-  Map<String, dynamic> toJson() => {'file': file, 'label': label};
+  Map<String, dynamic> toJson() => {
+        'file': file,
+        'label': label,
+        if (originalName != null) 'originalName': originalName,
+        if (nameSuffix != null) 'nameSuffix': nameSuffix,
+        if (langTag != null) 'langTag': langTag,
+        if (headers != null && headers!.isNotEmpty) 'headers': headers,
+      };
 }
 
 final RegExp _nonSubtitleExtRegex = RegExp(
@@ -427,8 +466,9 @@ String canonicalSubtitleLabel(String? raw) {
   return trimmed;
 }
 
-/// Deduplicates subtitle/audio tracks by canonical URL/ID, keeping the richer
-/// label when two entries resolve to the same normalized URL.
+/// Deduplicates subtitle/audio tracks by canonical URL/ID while preserving the
+/// real extension-provided track name (matching CloudStream's SubtitleData.originalName),
+/// headers, and language tag.
 List<Track> deduplicateTracks(Iterable<Track>? tracks) {
   if (tracks == null) return <Track>[];
   final result = <Track>[];
@@ -439,18 +479,37 @@ List<Track> deduplicateTracks(Iterable<Track>? tracks) {
     if (cleanUrl == null) continue;
     final key = canonicalSubtitleKey(cleanUrl);
     if (key.isEmpty) continue;
-    final cleanLabel = canonicalSubtitleLabel(raw.label);
+    final rawName = (raw.originalName ?? raw.label)?.trim() ?? '';
+    final realLabel = (rawName.isNotEmpty && rawName.toLowerCase() != 'null')
+        ? rawName
+        : 'Subtitle';
     final existingIdx = indexByKey[key];
     if (existingIdx == null) {
       indexByKey[key] = result.length;
-      result.add(Track(file: cleanUrl, label: cleanLabel));
+      result.add(
+        Track(
+          file: cleanUrl,
+          label: realLabel,
+          originalName: realLabel,
+          nameSuffix: raw.nameSuffix,
+          langTag: raw.langTag,
+          headers: raw.headers == null ? null : Map<String, String>.from(raw.headers!),
+        ),
+      );
     } else {
       final existing = result[existingIdx];
       final oldLabel = existing.label ?? 'Subtitle';
-      if ((oldLabel == 'Subtitle' && cleanLabel != 'Subtitle') ||
-          (cleanLabel.length > oldLabel.length &&
-              !oldLabel.toLowerCase().contains(cleanLabel.toLowerCase()))) {
-        existing.label = cleanLabel;
+      if ((oldLabel == 'Subtitle' && realLabel != 'Subtitle') ||
+          (realLabel.length > oldLabel.length &&
+              !oldLabel.toLowerCase().contains(realLabel.toLowerCase()))) {
+        existing.label = realLabel;
+        existing.originalName = realLabel;
+      }
+      existing.langTag ??= raw.langTag;
+      if ((existing.headers == null || existing.headers!.isEmpty) &&
+          raw.headers != null &&
+          raw.headers!.isNotEmpty) {
+        existing.headers = Map<String, String>.from(raw.headers!);
       }
     }
   }

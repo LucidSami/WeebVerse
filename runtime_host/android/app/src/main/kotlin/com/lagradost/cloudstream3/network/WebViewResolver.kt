@@ -54,7 +54,18 @@ class WebViewResolver(
 
         @JvmName("getWebViewUserAgent1")
         fun getWebViewUserAgent(): String? {
-            return webViewUserAgent ?: resolveContext()?.let { ctx ->
+            webViewUserAgent?.let { return it }
+            val ctx = resolveContext() ?: return null
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                return try {
+                    WebView(ctx).settings.userAgentString.also { ua ->
+                        webViewUserAgent = ua
+                    }
+                } catch (_: Throwable) {
+                    USER_AGENT
+                }
+            }
+            return try {
                 runBlocking {
                     mainWork {
                         WebView(ctx).settings.userAgentString.also { ua ->
@@ -62,6 +73,8 @@ class WebViewResolver(
                         }
                     }
                 }
+            } catch (_: Throwable) {
+                USER_AGENT
             }
         }
     }

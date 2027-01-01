@@ -425,12 +425,27 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
     private fun normalizeSubtitleLang(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return "Subtitle"
-        val resolved = runCatching {
-            val tag = SubtitleHelper.fromLanguageToTagIETF(trimmed)
+        // Preserve real extension-provided subtitle names like CloudStream's SubtitleFile.lang
+        // (only strip HTML entities).
+        return trimmed
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&nbsp;", " ")
+            .trim()
+            .ifEmpty { "Subtitle" }
+    }
+
+    private fun resolveSubtitleLangTag(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
+        return runCatching {
+            SubtitleHelper.fromLanguageToTagIETF(trimmed)
                 ?: SubtitleHelper.fromCodeToLangTagIETF(trimmed)
-            tag?.let { SubtitleHelper.fromTagToEnglishLanguageName(it) }
         }.getOrNull()
-        return if (!resolved.isNullOrBlank() && trimmed.length <= 5) resolved else trimmed
     }
 
     private fun escapeJsonString(value: String): String = buildString(value.length + 2) {
@@ -462,12 +477,16 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             val key = canonicalSubtitleKey(cleanUrl)
             if (cleanUrl != null && key.isNotEmpty() && seenSubKeys.add(key)) {
                 Log.d(TAG, "Subtitle found: $cleanUrl")
+                val realLabel = normalizeSubtitleLang(subtitle.lang)
+                val langTag = resolveSubtitleLangTag(subtitle.lang)
                 subtitles.add(
                     subtitle.withExtraData(
-                        mapOf(
-                            "file" to cleanUrl,
-                            "label" to normalizeSubtitleLang(subtitle.lang)
-                        ),
+                        buildMap {
+                            put("file", cleanUrl)
+                            put("label", realLabel)
+                            put("originalName", realLabel)
+                            if (!langTag.isNullOrBlank()) put("langTag", langTag)
+                        },
                         setOf("url", "lang")
                     )
                 )
@@ -551,12 +570,16 @@ class CloudStreamSourceMethods(val provider: MainAPI) {
             val key = canonicalSubtitleKey(cleanUrl)
             if (cleanUrl != null && key.isNotEmpty() && seenSubKeys.add(key)) {
                 Log.d(TAG, "Subtitle found (stream): $cleanUrl")
+                val realLabel = normalizeSubtitleLang(subtitle.lang)
+                val langTag = resolveSubtitleLangTag(subtitle.lang)
                 val codecSub = subtitle.withExtraData(
-                    mapOf(
-                        "_eventType" to "subtitle",
-                        "file" to cleanUrl,
-                        "label" to normalizeSubtitleLang(subtitle.lang)
-                    ),
+                    buildMap {
+                        put("_eventType", "subtitle")
+                        put("file", cleanUrl)
+                        put("label", realLabel)
+                        put("originalName", realLabel)
+                        if (!langTag.isNullOrBlank()) put("langTag", langTag)
+                    },
                     setOf("url", "lang")
                 )
                 onLinkFound(codecSub)

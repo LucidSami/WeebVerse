@@ -4,7 +4,7 @@ import 'package:http_interceptor/http_interceptor.dart';
 import 'package:js_packer/js_packer.dart';
 
 import '../../../Models/Video.dart'
-    show canonicalSubtitleKey, canonicalSubtitleLabel, normalizeSubtitleUrl;
+    show canonicalSubtitleKey, normalizeSubtitleUrl;
 import '../../../NetworkClient.dart';
 import '../Eval/dart/model/video.dart';
 import '../Util/string_extensions.dart';
@@ -59,8 +59,12 @@ class FilemoonExtractor {
             if (kind == 'thumbnails' || rawFile == null) continue;
             final key = canonicalSubtitleKey(rawFile);
             if (key.isNotEmpty && seenSubs.add(key)) {
+              final rawLabel = item["label"]?.toString().trim();
+              final realLabel = (rawLabel != null && rawLabel.isNotEmpty && rawLabel.toLowerCase() != 'null')
+                  ? rawLabel
+                  : 'Subtitle';
               subtitleTracks.add(
-                Track(file: rawFile, label: canonicalSubtitleLabel(item["label"]?.toString())),
+                Track(file: rawFile, label: realLabel),
               );
             }
           }

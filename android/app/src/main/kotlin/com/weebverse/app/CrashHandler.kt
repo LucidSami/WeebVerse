@@ -24,6 +24,7 @@ class CrashHandler private constructor(
         throwable: Throwable
     ) {
         try {
+            quarantineActivePluginIfAny()
             writeCrashToFile(thread, throwable)
         } catch (_: Throwable) {
         }
@@ -92,6 +93,40 @@ class CrashHandler private constructor(
         } catch (_: Throwable) {
         }
         return false
+    }
+
+    private fun quarantineActivePluginIfAny() {
+        val marker = File(context.filesDir, "cs_loading_plugin.txt")
+        if (!marker.exists()) return
+        val pluginPath = try {
+            marker.readText().trim()
+        } catch (_: Throwable) {
+            ""
+        }
+        try {
+            marker.delete()
+        } catch (_: Throwable) {}
+        if (pluginPath.isEmpty()) return
+
+        try {
+            val prefs = context.getSharedPreferences("weebverse_cs_safety", Context.MODE_PRIVATE)
+            val updated = (prefs.getStringSet("quarantined_plugins", emptySet()) ?: emptySet()).toMutableSet()
+            updated.add(pluginPath)
+            prefs.edit().putStringSet("quarantined_plugins", updated).commit()
+        } catch (_: Throwable) {}
+
+        try {
+            val pluginFile = File(pluginPath)
+            if (pluginFile.exists()) {
+                pluginFile.setWritable(true)
+                val disabled = File("$pluginPath.disabled")
+                if (disabled.exists()) {
+                    disabled.setWritable(true)
+                    disabled.delete()
+                }
+                pluginFile.renameTo(disabled)
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun writeCrashToFile(

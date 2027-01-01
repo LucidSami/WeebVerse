@@ -283,9 +283,15 @@ class MediaKitPlayer extends BaseVideoPlayer {
     await _trySetNativeProperty("initial-audio-sync", "yes");
     await _trySetNativeProperty("demuxer-thread", "yes");
     await _trySetNativeProperty("network-timeout", "30");
+    await _trySetNativeProperty("stream-buffer-size", "1048576");
+    await _trySetNativeProperty("demuxer-hysteresis-secs", "10");
     await _trySetNativeProperty(
       "stream-lavf-o",
       "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,rw_timeout=30000000",
+    );
+    await _trySetNativeProperty(
+      "demuxer-lavf-o",
+      "seg_max_retry=10,http_persistent=1,strict=experimental,allowed_extensions=ALL,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,rw_timeout=30000000",
     );
     await _trySetNativeProperty("cache-pause", "yes");
     await _trySetNativeProperty("cache-pause-initial", "yes");
@@ -312,13 +318,9 @@ class MediaKitPlayer extends BaseVideoPlayer {
       if (!Platform.isWindows) {
         await _trySetNativeProperty("demuxer-cache-unlink-files", "immediate");
       }
-      try {
-        await _setNativeProperty("demuxer-cache-dir", sessionCacheDir);
-      } catch (_) {
-        await _trySetNativeProperty("cache-dir", sessionCacheDir);
-      }
-      await _trySetNativeProperty("demuxer-readahead-secs", "5400");
-      await _trySetNativeProperty("cache-secs", "5400");
+      await _trySetNativeProperty("demuxer-cache-dir", sessionCacheDir);
+      await _trySetNativeProperty("demuxer-readahead-secs", "14400");
+      await _trySetNativeProperty("cache-secs", "14400");
       await _trySetNativeProperty("demuxer-max-bytes", "${budget.maxBytes}");
       await _trySetNativeProperty("demuxer-max-back-bytes", "${budget.backBytes}");
     }
@@ -332,6 +334,10 @@ class MediaKitPlayer extends BaseVideoPlayer {
     await _trySetNativeProperty("sub-visibility", showSub ? "yes" : "no");
     await _trySetNativeProperty("secondary-sub-visibility", showSub ? "yes" : "no");
     await _trySetNativeProperty("sub-auto", "no");
+    await _trySetNativeProperty(
+      "sub-delay",
+      (subtitleOffsetMs.value / 1000.0).toStringAsFixed(3),
+    );
 
     // Apply custom MPV config if enabled in player settings
     await _applyCustomMpvConfig();
@@ -598,6 +604,7 @@ class MediaKitPlayer extends BaseVideoPlayer {
           label: candidate.label,
           videoUrl: video.url,
           videoHeaders: video.headers,
+          trackHeaders: candidate.headers,
           sessionId: sessionId,
           timeout: const Duration(seconds: 7),
         );
@@ -658,6 +665,18 @@ class MediaKitPlayer extends BaseVideoPlayer {
   }
 
   @override
+  Future<void> setSubtitleOffsetMs(int offsetMs) async {
+    final clamped = offsetMs.clamp(-30000, 30000);
+    subtitleOffsetMs.value = clamped;
+    if (player.platform is NativePlayer) {
+      await _trySetNativeProperty(
+        "sub-delay",
+        (clamped / 1000.0).toStringAsFixed(3),
+      );
+    }
+  }
+
+  @override
   Future<void> setSubtitle(String subtitleUri, String language, bool isUri) async {
     final switchGen = ++_subSwitchGeneration;
     _manualSubSelected = true;
@@ -690,6 +709,11 @@ class MediaKitPlayer extends BaseVideoPlayer {
 
     final sessionId =
         _subSessionId ??= '${DateTime.now().microsecondsSinceEpoch}_$_openGeneration';
+    final trackHeaders = _lastVideo?.subtitles
+        ?.firstWhereOrNull(
+          (t) => v.canonicalSubtitleKey(t.file) == v.canonicalSubtitleKey(cleanUri),
+        )
+        ?.headers;
     final loadingToastTimer = Timer(const Duration(milliseconds: 450), () {
       if (!_disposed && switchGen == _subSwitchGeneration) {
         snackString('Loading subtitle...');
@@ -702,6 +726,7 @@ class MediaKitPlayer extends BaseVideoPlayer {
         label: language,
         videoUrl: _lastVideo?.url,
         videoHeaders: _lastVideo?.headers,
+        trackHeaders: trackHeaders,
         sessionId: sessionId,
       );
     } finally {

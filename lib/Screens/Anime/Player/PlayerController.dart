@@ -160,18 +160,28 @@ class _PlayerControllerState extends State<PlayerController> {
   }) {
     final result = <v.Track>[];
     final seenKeys = <String>{};
-    final seenLabels = <String>{};
 
     void addExternal(v.Track raw) {
       final cleanUrl = isSubtitle ? v.normalizeSubtitleUrl(raw.file) : raw.file?.trim();
       if (cleanUrl == null || cleanUrl.isEmpty || cleanUrl.toLowerCase() == 'null') return;
       final key = v.canonicalSubtitleKey(cleanUrl);
       if (key.isEmpty || !seenKeys.add(key)) return;
-      final label = isSubtitle
-          ? v.canonicalSubtitleLabel(raw.label)
-          : ((raw.label?.trim().isNotEmpty == true) ? raw.label!.trim() : 'Audio');
-      seenLabels.add(label.toLowerCase());
-      result.add(v.Track(file: cleanUrl, label: label));
+      final rawName = (raw.originalName ?? raw.label)?.trim();
+      final label = (rawName != null && rawName.isNotEmpty && rawName.toLowerCase() != 'null')
+          ? rawName
+          : (isSubtitle ? 'Subtitle' : 'Audio');
+      result.add(
+        v.Track(
+          file: cleanUrl,
+          label: label,
+          originalName: label,
+          nameSuffix: raw.nameSuffix,
+          langTag: raw.langTag,
+          headers: raw.headers == null
+              ? null
+              : Map<String, String>.from(raw.headers!),
+        ),
+      );
     }
 
     for (final t in (baseTracks ?? const <v.Track>[])) {
@@ -198,16 +208,12 @@ class _PlayerControllerState extends State<PlayerController> {
       final rawLabel = (rawTitle != null && rawTitle.isNotEmpty && rawLang != null && rawLang.isNotEmpty && !rawTitle.toLowerCase().contains(rawLang.toLowerCase()))
           ? '$rawTitle ($rawLang)'
           : (rawTitle?.isNotEmpty == true ? rawTitle : rawLang);
-      final label = isSubtitle
-          ? v.canonicalSubtitleLabel(rawLabel)
-          : ((rawLabel?.isNotEmpty == true) ? rawLabel! : 'Unknown');
-      final lowerLabel = label.toLowerCase();
-      // Suppress duplicate embedded tracks that share an identical label with an already-listed track.
-      if (int.tryParse(idStr) != null && seenLabels.contains(lowerLabel)) continue;
+      final label = (rawLabel != null && rawLabel.isNotEmpty && rawLabel.toLowerCase() != 'null')
+          ? rawLabel
+          : (isSubtitle ? 'Subtitle' : 'Unknown');
 
       seenKeys.add(idKey);
-      seenLabels.add(lowerLabel);
-      result.add(v.Track(file: idStr, label: label));
+      result.add(v.Track(file: idStr, label: label, originalName: label));
     }
     return result;
   }
@@ -942,7 +948,7 @@ class _PlayerControllerState extends State<PlayerController> {
 
     final subtitlesDialog = CustomBottomDialog(
       title: "Subtitles",
-      viewList: [_buildSubtitleList(mergedSubs)],
+      viewList: [_buildSubtitleSyncBar(), _buildSubtitleList(mergedSubs)],
       negativeText: "Add Subtitle",
       negativeCallback: () async {
         final pickedFiles = await FilePicker.pickFiles(
@@ -1011,6 +1017,103 @@ class _PlayerControllerState extends State<PlayerController> {
         .whenComplete(widget.player.resumeAutoHide);
   }
 
+  Widget _buildSubtitleSyncBar() {
+    void applyOffset(int next) {
+      final clamped = next.clamp(-30000, 30000);
+      unawaited(controller.setSubtitleOffsetMs(clamped));
+      saveCustomData('${media.id}-subtitle-offset-ms', clamped);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: Obx(() {
+        final offset = controller.subtitleOffsetMs.value;
+        final colorScheme = Theme.of(context).colorScheme;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.av_timer_rounded, size: 18),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'Subtitle Sync',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  const Spacer(),
+                  Text(
+                    BaseVideoPlayer.formatSubtitleOffset(offset),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: offset == 0
+                          ? colorScheme.onSurface
+                          : colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.center,
+                children: [
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: () => applyOffset(offset - 1000),
+                    child: const Text('-1.0s'),
+                  ),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: () => applyOffset(offset - 250),
+                    child: const Text('-0.25s'),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: () => applyOffset(0),
+                    child: const Text('Reset'),
+                  ),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: () => applyOffset(offset + 250),
+                    child: const Text('+0.25s'),
+                  ),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: () => applyOffset(offset + 1000),
+                    child: const Text('+1.0s'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
   Widget _buildSubtitleList(List<v.Track> tracks) {
     if (tracks.isEmpty) {
       return const Center(
@@ -1019,23 +1122,36 @@ class _PlayerControllerState extends State<PlayerController> {
       );
     }
     final sorted = BaseVideoPlayer.sortSubtitlesForDisplay(tracks);
+    String resolveDisplayBase(v.Track t) {
+      final raw = (t.originalName ?? t.label)?.trim();
+      final base =
+          (raw != null && raw.isNotEmpty && raw.toLowerCase() != 'null')
+              ? raw
+              : 'Subtitle';
+      final suffix = t.nameSuffix?.trim();
+      if (suffix != null && suffix.isNotEmpty && !base.contains(suffix)) {
+        return '$base $suffix';
+      }
+      return base;
+    }
+
     final labelCounts = <String, int>{};
     for (final t in sorted) {
-      final base = (t.label?.trim().isNotEmpty == true) ? t.label!.trim() : 'Subtitle';
+      final base = resolveDisplayBase(t);
       labelCounts[base] = (labelCounts[base] ?? 0) + 1;
     }
     final labelSeen = <String, int>{};
     final displayLabels = sorted.map((t) {
-      final base = (t.label?.trim().isNotEmpty == true) ? t.label!.trim() : 'Subtitle';
+      final base = resolveDisplayBase(t);
       if ((labelCounts[base] ?? 0) <= 1) return base;
       final n = (labelSeen[base] ?? 0) + 1;
       labelSeen[base] = n;
-      return '$base #$n';
+      return '$base ($n)';
     }).toList();
     final activeKey = v.canonicalSubtitleKey(controller.currentSubtitleUri.value);
-    final listHeight = (MediaQuery.of(context).size.height * 0.52).clamp(
-      180.0,
-      420.0,
+    final listHeight = (MediaQuery.of(context).size.height * 0.45).clamp(
+      150.0,
+      380.0,
     );
     return SizedBox(
       height: listHeight,
@@ -1103,7 +1219,7 @@ class _PlayerControllerState extends State<PlayerController> {
                   controller
                       .setSubtitle(
                         sub.file ?? "",
-                        sub.label ?? "",
+                        sub.originalName ?? sub.label ?? "",
                         sub.file?.toNullInt() == null,
                       )
                       .then((_) => controller.play());

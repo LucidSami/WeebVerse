@@ -174,9 +174,20 @@ abstract class BaseVideoPlayer extends GetxController {
   Rx<double> currentSpeed = 1.0.obs;
   Rx<String?> currentSubtitleLanguage = Rx<String?>(null);
   Rx<String?> currentSubtitleUri = Rx<String?>(null);
+  RxInt subtitleOffsetMs = 0.obs;
   bool subtitleSelectionInProgress = false;
   Rx<double> videoFps = 0.0.obs;
   RxBool isResolvingTorrent = false.obs;
+
+  Future<void> setSubtitleOffsetMs(int offsetMs) async {
+    subtitleOffsetMs.value = offsetMs.clamp(-30000, 30000);
+  }
+
+  static String formatSubtitleOffset(int offsetMs) {
+    final secs = offsetMs / 1000.0;
+    final sign = offsetMs > 0 ? '+' : '';
+    return '$sign${secs.toStringAsFixed(2)}s';
+  }
 
   Future<void> open(
     v.Video video,

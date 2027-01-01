@@ -110,14 +110,19 @@ class CloudStreamExtensions extends Extension {
         if (await dir.exists()) {
           final allFiles = dir.listSync().whereType<File>();
           for (final file in allFiles) {
-            if (file.path.contains('.old_') || file.path.endsWith('.tmp')) {
+            if (file.path.contains('.old_') ||
+                file.path.contains('.bak_') ||
+                file.path.endsWith('.tmp') ||
+                file.path.endsWith('.pending')) {
               try {
                 await file.delete();
               } catch (_) {}
             }
           }
 
-          final files = allFiles.where((f) => f.path.endsWith('.cs3'));
+          final files = allFiles.where(
+            (f) => f.path.endsWith('.cs3') && !f.path.endsWith('.disabled'),
+          );
           for (final file in files) {
             try {
               await platform.invokeMethod('loadPlugin', {'path': file.path});
@@ -485,13 +490,19 @@ class CloudStreamExtensions extends Extension {
     return progressStream((_) => _addRepoImpl(repoUrl, type));
   }
 
-  Future<void> _addRepoImpl(String repoUrl, ItemType type) async {
+  Future<void> _addRepoImpl(
+    String repoUrl,
+    ItemType type, {
+    Set<String>? visited,
+  }) async {
+    final seen = visited ?? <String>{};
     var inputUrl = normalizeCloudStreamUrl(repoUrl);
 
     final uri = Uri.tryParse(inputUrl);
     if (uri == null || !uri.hasScheme) {
       throw Exception("Invalid repo URL");
     }
+    if (!seen.add(inputUrl)) return;
 
     final repos = loadRepos(type);
 
@@ -515,7 +526,7 @@ class CloudStreamExtensions extends Extension {
       if (pluginLists is List) {
         var addedCount = 0;
         Object? lastErr;
-        for (final rawSub in pluginLists) {
+        for (final rawSub in pluginLists.take(10)) {
           final subRepo = rawSub?.toString().trim() ?? '';
           if (subRepo.isEmpty) continue;
           final resolvedSub = subRepo.startsWith('http://') ||
@@ -524,7 +535,7 @@ class CloudStreamExtensions extends Extension {
               ? normalizeCloudStreamUrl(subRepo)
               : Uri.parse(inputUrl).resolve(subRepo).toString();
           try {
-            await _addRepoImpl(resolvedSub, type);
+            await _addRepoImpl(resolvedSub, type, visited: seen);
             addedCount++;
           } catch (e) {
             lastErr = e;
@@ -560,6 +571,7 @@ class CloudStreamExtensions extends Extension {
   String _safeFileBaseName(String name) => safeFileBaseName(name);
 
   final Map<String, Stream<double>> _installsInFlight = {};
+  Future<void> _installSerialQueue = Future<void>.value();
 
   @override
   Stream<double> installSource(Source source) {
@@ -576,10 +588,16 @@ class CloudStreamExtensions extends Extension {
     }
 
     final stream = progressStream((report) async {
+      // Serialize distinct CloudStream installs so shared native registries/prefs never race.
+      final previous = _installSerialQueue;
+      final done = Completer<void>();
+      _installSerialQueue = done.future;
       try {
+        await previous.catchError((_) {});
         await _installSourceImpl(source, report);
       } finally {
         if (id != null) _installsInFlight.remove(id);
+        if (!done.isCompleted) done.complete();
       }
     });
 
@@ -712,7 +730,7 @@ class CloudStreamExtensions extends Extension {
       try {
         final dynamic res = await platform.invokeMethod(
           'loadPlugin',
-          {'path': file.path},
+          {'path': file.path, 'fromInstall': true},
         );
         success = (res is bool) ? res : true;
       } on PlatformException catch (e) {

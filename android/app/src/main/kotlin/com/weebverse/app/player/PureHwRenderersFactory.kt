@@ -1,12 +1,16 @@
 package com.weebverse.app.player
 
 import android.content.Context
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 
 /**
  * Pure hardware-decoding RenderersFactory tuned for maximum power efficiency on
@@ -18,12 +22,34 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
  * ExoPlayer surfaces a renderer error so Dart falls back seamlessly to MediaKit.
  */
 @OptIn(UnstableApi::class)
-class PureHwRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+class PureHwRenderersFactory(
+    context: Context,
+    private val subtitleOffsetUsProvider: () -> Long = { 0L },
+    private val onTextRendererCreated: (TextRenderer) -> Unit = {},
+) : DefaultRenderersFactory(context) {
 
     init {
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF)
         setEnableDecoderFallback(false)
         setMediaCodecSelector(PureHwMediaCodecSelector)
+    }
+
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>,
+    ) {
+        val renderer = TextRenderer(
+            output,
+            outputLooper,
+            SafeOffsetSubtitleDecoderFactory(subtitleOffsetUsProvider),
+        ).apply {
+            experimentalSetLegacyDecodingEnabled(true)
+        }
+        onTextRendererCreated(renderer)
+        out.add(renderer)
     }
 
     private object PureHwMediaCodecSelector : MediaCodecSelector {
