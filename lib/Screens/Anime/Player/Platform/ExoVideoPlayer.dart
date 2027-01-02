@@ -52,6 +52,8 @@ class ExoVideoPlayer extends BaseVideoPlayer {
   final Set<String> _failedSubUris = {};
   bool _manualSubSelected = false;
   bool _autoFailoverRunning = false;
+  String? _inFlightFirstSubKey;
+  Future<ResolvedSubtitle?>? _inFlightFirstSubFuture;
 
   int _boxFitToMode(BoxFit fit) {
     return switch (fit) {
@@ -269,6 +271,8 @@ class ExoVideoPlayer extends BaseVideoPlayer {
     _manualSubSelected = false;
     _autoFailoverRunning = false;
     _failedSubUris.clear();
+    _inFlightFirstSubKey = null;
+    _inFlightFirstSubFuture = null;
     currentSubtitleUri.value = null;
     currentSubtitleLanguage.value = null;
     isBuffering.value = true;
@@ -288,6 +292,9 @@ class ExoVideoPlayer extends BaseVideoPlayer {
     subtitleSelectionInProgress = showSub && _englishSubCandidates.isNotEmpty;
 
     final firstCandidate = _englishSubCandidates.isNotEmpty ? _englishSubCandidates.first : null;
+    final firstCandidateKey = firstCandidate != null
+        ? v.canonicalSubtitleKey(firstCandidate.file)
+        : '';
     final Future<ResolvedSubtitle?> firstSubFuture = (showSub && firstCandidate?.file != null)
         ? SubtitleFetcher.fetchAndNormalize(
             uri: firstCandidate!.file!.trim(),
@@ -296,23 +303,38 @@ class ExoVideoPlayer extends BaseVideoPlayer {
             videoHeaders: video.headers,
             trackHeaders: firstCandidate.headers,
             sessionId: _subSessionId!,
-            timeout: const Duration(milliseconds: 2200),
-          )
+            timeout: const Duration(seconds: 7),
+          ).then<ResolvedSubtitle?>((res) => res, onError: (_) => null)
         : Future.value(null);
+    if (showSub && firstCandidate != null && firstCandidateKey.isNotEmpty) {
+      _inFlightFirstSubKey = firstCandidateKey;
+      _inFlightFirstSubFuture = firstSubFuture;
+    }
 
     final resolvedUrl = await resolvePlaybackUrl(
       video,
       episodeNumber: episodeNumber,
     );
     ResolvedSubtitle? initialSub;
+    var firstSubTimedOut = false;
     if (showSub && firstCandidate != null) {
       try {
-        initialSub = await firstSubFuture;
+        initialSub = await firstSubFuture.timeout(
+          const Duration(milliseconds: 2800),
+          onTimeout: () {
+            firstSubTimedOut = true;
+            return null;
+          },
+        );
       } catch (_) {
         initialSub = null;
       }
-      if (initialSub == null) {
-        _failedSubUris.add(v.canonicalSubtitleKey(firstCandidate.file));
+      if (initialSub != null || !firstSubTimedOut) {
+        _inFlightFirstSubKey = null;
+        _inFlightFirstSubFuture = null;
+      }
+      if (initialSub == null && !firstSubTimedOut) {
+        _failedSubUris.add(firstCandidateKey);
       }
     }
     if (_disposed || gen != _openGeneration) return;
@@ -411,15 +433,23 @@ class ExoVideoPlayer extends BaseVideoPlayer {
         final key = v.canonicalSubtitleKey(origUri);
         if (origUri.isEmpty || _failedSubUris.contains(key)) continue;
 
-        final resolved = await SubtitleFetcher.fetchAndNormalize(
-          uri: origUri,
-          label: candidate.label,
-          videoUrl: video.url,
-          videoHeaders: video.headers,
-          trackHeaders: candidate.headers,
-          sessionId: sessionId,
-          timeout: const Duration(seconds: 7),
-        );
+        final ResolvedSubtitle? resolved;
+        if (_inFlightFirstSubKey == key && _inFlightFirstSubFuture != null) {
+          final pending = _inFlightFirstSubFuture!;
+          _inFlightFirstSubKey = null;
+          _inFlightFirstSubFuture = null;
+          resolved = await pending;
+        } else {
+          resolved = await SubtitleFetcher.fetchAndNormalize(
+            uri: origUri,
+            label: candidate.label,
+            videoUrl: video.url,
+            videoHeaders: video.headers,
+            trackHeaders: candidate.headers,
+            sessionId: sessionId,
+            timeout: const Duration(seconds: 7),
+          );
+        }
         if (_disposed || openGen != _openGeneration || _manualSubSelected) {
           return;
         }

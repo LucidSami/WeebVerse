@@ -581,12 +581,13 @@ class MediaKitPlayer extends BaseVideoPlayer {
       final sessionId = _subSessionId;
       if (video == null || sessionId == null) return;
 
-      // Wait briefly for libmpv to finish opening the file so `sub-add` isn't dropped during probe.
-      final deadline = DateTime.now().add(const Duration(milliseconds: 1500));
+      // Wait for libmpv to finish opening the file so `sub-add` isn't dropped during probe.
+      final deadline = DateTime.now().add(const Duration(milliseconds: 6000));
       while (!_disposed &&
           openGen == _openGeneration &&
           !_manualSubSelected &&
           maxTime.value == Duration.zero &&
+          !isPlaying.value &&
           DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
@@ -628,7 +629,11 @@ class MediaKitPlayer extends BaseVideoPlayer {
           currentSubtitleUri.value = resolved.originalUri;
           currentSubtitleLanguage.value = label;
           await videoController.player.setSubtitleTrack(
-            SubtitleTrack.uri(resolved.localPath, title: label),
+            SubtitleTrack.uri(
+              resolved.localPath,
+              title: label,
+              language: resolved.language,
+            ),
           );
           return;
         } catch (e) {
@@ -752,7 +757,11 @@ class MediaKitPlayer extends BaseVideoPlayer {
     currentSubtitleLanguage.value = language;
     try {
       await videoController.player.setSubtitleTrack(
-        SubtitleTrack.uri(resolved.localPath, title: language),
+        SubtitleTrack.uri(
+          resolved.localPath,
+          title: language,
+          language: resolved.language,
+        ),
       );
     } catch (e) {
       debugPrint('MPV manual setSubtitle failed: $e');

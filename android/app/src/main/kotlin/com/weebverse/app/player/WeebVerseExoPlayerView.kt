@@ -109,8 +109,6 @@ class WeebVerseExoPlayerView(
     private var pendingExternalSubtitleLabel: String? = null
     @Volatile
     private var subtitleOffsetMs: Long = 0L
-    @Volatile
-    private var activeTextRenderer: TextRenderer? = null
     private var activeStreamKeysSignature: String = ""
     private var mimeFallbackAttempted = false
     private var subtitleStripFallbackAttempted = false
@@ -154,6 +152,21 @@ class WeebVerseExoPlayerView(
     private var isPlayerBuffering: Boolean = false
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val applyOffsetRunnable = Runnable {
+        if (isDisposed) return@Runnable
+        val player = exoPlayer ?: return@Runnable
+        try {
+            // Re-seek cleanly so SingleSampleMediaPeriod resets its SampleStream and
+            // TextRenderer re-indexes subtitle event times with the updated offset.
+            val posMs = player.currentPosition.coerceAtLeast(0L)
+            lastEmittedBottomLines = emptyList()
+            lastEmittedTopLines = emptyList()
+            player.seekTo(posMs)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed applying live subtitle offset: ${t.message}")
+        }
+    }
 
     private val progressRunnable = object : Runnable {
         override fun run() {
@@ -212,6 +225,7 @@ class WeebVerseExoPlayerView(
         isDisposed = true
         isPlayerBuffering = false
         mainHandler.removeCallbacks(progressRunnable)
+        mainHandler.removeCallbacks(applyOffsetRunnable)
         stopEpisodePrefetcher(joinTimeoutMs = 300L)
         val oldSession = currentSessionId
         currentSessionId = null
@@ -224,7 +238,6 @@ class WeebVerseExoPlayerView(
             } catch (_: Throwable) {}
         }
         exoPlayer = null
-        activeTextRenderer = null
         playerView.player = null
         try {
             segmentDownloadExecutor.shutdownNow()
@@ -363,8 +376,8 @@ class WeebVerseExoPlayerView(
                 old.release()
             } catch (_: Throwable) {}
         }
+        mainHandler.removeCallbacks(applyOffsetRunnable)
         exoPlayer = null
-        activeTextRenderer = null
         if (previousSession != null && previousUrl != url) {
             // Release the old player BEFORE evicting its session keys so no span races occur.
             ExoVideoCache.removeSessionAsync(context, previousSession)
@@ -470,7 +483,6 @@ class WeebVerseExoPlayerView(
         val renderersFactory = PureHwRenderersFactory(
             context,
             subtitleOffsetUsProvider = { subtitleOffsetMs * 1000L },
-            onTextRendererCreated = { renderer -> activeTextRenderer = renderer },
         )
         val player = ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(selector)
@@ -1562,20 +1574,9 @@ class WeebVerseExoPlayerView(
 
     private fun applySubtitleOffsetMs(offsetMs: Long) {
         subtitleOffsetMs = offsetMs.coerceIn(-30_000L, 30_000L)
-        val player = exoPlayer ?: return
-        val renderer = activeTextRenderer ?: return
-        val posUs = player.currentPosition.coerceAtLeast(0L) * 1000L
-        try {
-            player.createMessage { _, _ ->
-                try {
-                    if (renderer.state != androidx.media3.exoplayer.Renderer.STATE_DISABLED) {
-                        renderer.resetPosition(posUs)
-                    }
-                } catch (_: Throwable) {}
-            }.setLooper(player.playbackLooper).send()
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed applying live subtitle offset: ${t.message}")
-        }
+        if (exoPlayer == null) return
+        mainHandler.removeCallbacks(applyOffsetRunnable)
+        mainHandler.postDelayed(applyOffsetRunnable, 180L)
     }
 
     private fun selectSubtitle(
@@ -1636,6 +1637,7 @@ class WeebVerseExoPlayerView(
                     )
                     selector.parameters = selector.buildUponParameters()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                         .build()
                     player.setMediaSource(source, pos)
                     player.prepare()
@@ -1667,7 +1669,9 @@ class WeebVerseExoPlayerView(
             val matchedGroup = textGroups.firstNotNullOfOrNull { group ->
                 (0 until group.length).firstOrNull { idx ->
                     val fmt = group.getTrackFormat(idx)
-                    fmt.id == cleanUri || fmt.id?.endsWith(cleanUri) == true
+                    fmt.id == cleanUri ||
+                        fmt.id?.endsWith(cleanUri) == true ||
+                        (!fmt.id.isNullOrBlank() && cleanUri.endsWith(fmt.id!!))
                 }?.let { idx -> group.mediaTrackGroup to idx }
             } ?: if (cleanLang.isNotEmpty()) {
                 textGroups.firstNotNullOfOrNull { group ->

@@ -2,11 +2,11 @@ package com.weebverse.app.player
 
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.text.SubtitleDecoderFactory
-import androidx.media3.extractor.text.Subtitle
 import androidx.media3.extractor.text.SubtitleDecoder
 import androidx.media3.extractor.text.SubtitleInputBuffer
 import androidx.media3.extractor.text.SubtitleOutputBuffer
@@ -86,6 +86,12 @@ class SafeOffsetSubtitleDecoderFactory(
         override fun dequeueOutputBuffer(): SubtitleOutputBuffer? {
             return try {
                 val out = delegate.dequeueOutputBuffer() ?: return null
+                // Never wrap end-of-stream buffers: dropping BUFFER_FLAG_END_OF_STREAM causes
+                // TextRenderer to release the active subtitle track immediately and output empty
+                // cues forever for single-sample external subtitles (SRT/VTT/ASS/SSA/TTML).
+                if (out.isEndOfStream) {
+                    return out
+                }
                 OffsetSubtitleOutputBuffer(out, offsetUsProvider)
             } catch (t: Throwable) {
                 Log.w(TAG, "Subtitle dequeueOutputBuffer failed (swallowed to protect playback): ${t.message}")
@@ -120,6 +126,17 @@ class SafeOffsetSubtitleDecoderFactory(
             val offsetUs = offsetUsProvider()
             this.timeUs = (delegate.timeUs + offsetUs).coerceAtLeast(0L)
             this.skippedOutputBufferCount = delegate.skippedOutputBufferCount
+            this.shouldBeSkipped = delegate.shouldBeSkipped
+            var copiedFlags = 0
+            if (delegate.isKeyFrame) copiedFlags = copiedFlags or C.BUFFER_FLAG_KEY_FRAME
+            if (delegate.isFirstSample) copiedFlags = copiedFlags or C.BUFFER_FLAG_FIRST_SAMPLE
+            if (delegate.isLastSample) copiedFlags = copiedFlags or C.BUFFER_FLAG_LAST_SAMPLE
+            if (delegate.hasSupplementalData()) copiedFlags = copiedFlags or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA
+            if (delegate.notDependedOn()) copiedFlags = copiedFlags or C.BUFFER_FLAG_NOT_DEPENDED_ON
+            if (delegate.isEndOfStream) copiedFlags = copiedFlags or C.BUFFER_FLAG_END_OF_STREAM
+            if (copiedFlags != 0) {
+                this.setFlags(copiedFlags)
+            }
         }
 
         override fun getEventTimeCount(): Int {
@@ -134,7 +151,7 @@ class SafeOffsetSubtitleDecoderFactory(
             return try {
                 (delegate.getEventTime(index) + offsetUsProvider()).coerceAtLeast(0L)
             } catch (_: Throwable) {
-                0L
+                Long.MAX_VALUE
             }
         }
 
@@ -142,7 +159,7 @@ class SafeOffsetSubtitleDecoderFactory(
             return try {
                 delegate.getNextEventTimeIndex(timeUs - offsetUsProvider())
             } catch (_: Throwable) {
-                0
+                C.INDEX_UNSET
             }
         }
 
